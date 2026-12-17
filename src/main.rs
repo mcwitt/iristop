@@ -1,0 +1,444 @@
+mod app;
+mod columns;
+mod config;
+mod data;
+mod live;
+mod theme;
+mod trace;
+mod ui;
+
+use anyhow::{Context, Result, bail};
+use app::App;
+use clap::Parser;
+use crossterm::event::{self, Event, KeyEventKind};
+use ratatui::{Terminal, backend::TestBackend};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use theme::Theme;
+
+/// Monitor Iris jobs from the terminal.
+#[derive(Parser)]
+#[command(version)]
+struct Args {
+    /// Read this TOML file instead of the system and user config files.
+    #[arg(long, value_name = "PATH")]
+    config: Option<PathBuf>,
+    /// Print the resolved TOML settings and exit without contacting Iris.
+    #[arg(long)]
+    print_config: bool,
+    /// Use offline example jobs with simulated history.
+    #[arg(long)]
+    demo: bool,
+    /// Start with per-task CPU and per-GPU graphs for the selected job.
+    #[arg(long)]
+    focus: bool,
+    /// Print a single text frame and exit.
+    #[arg(long)]
+    snapshot: bool,
+    /// Limit the display to a cluster such as demo-amber.
+    #[arg(long)]
+    cluster: Option<String>,
+    /// Minimum seconds between live updates.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(10..=3600))]
+    refresh: Option<u64>,
+    /// Initial filter, e.g. 'gpus>=4 band:batch'.
+    #[arg(short, long)]
+    filter: Option<String>,
+    /// Enable or disable Vim navigation, overriding vim_keys.
+    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
+    vim_keys: Option<bool>,
+    /// Comma-separated column keys, in display order.
+    #[arg(long, value_delimiter = ',', value_parser = parse_column)]
+    columns: Vec<columns::Column>,
+    /// Override a column width in cells, e.g. --width user=24. Repeatable.
+    #[arg(long, value_name="COLUMN=CELLS", value_parser=parse_width)]
+    width: Vec<(columns::Column, u16)>,
+    /// btop theme file, overriding XDG and system defaults.
+    #[arg(long)]
+    theme: Option<PathBuf>,
+}
+
+fn parse_column(key: &str) -> Result<columns::Column> {
+    columns::ALL
+        .iter()
+        .copied()
+        .find(|c| c.key() == key)
+        .with_context(|| format!("unknown column {key}"))
+}
+
+fn parse_width(arg: &str) -> Result<(columns::Column, u16)> {
+    let (key, value) = arg.split_once('=').context("expected COLUMN=CELLS")?;
+    let col = parse_column(key)?;
+    let width = value.parse::<u16>().context("expected an integer width")?;
+    let range = col.width_range();
+    if !range.contains(&width) {
+        bail!(
+            "{key} width must be {} to {} cells",
+            range.start(),
+            range.end()
+        )
+    }
+    Ok((col, width))
+}
+
+fn snapshot(app: &mut App, theme: &Theme, w: u16, h: u16) -> Result<String> {
+    let mut terminal = Terminal::new(TestBackend::new(w, h))?;
+    terminal.draw(|f| ui::draw(f, app, theme))?;
+    let mut output = String::new();
+    for row in terminal.backend().buffer().content.chunks(w as usize) {
+        let line = row.iter().map(|c| c.symbol()).collect::<String>();
+        output.push_str(line.trim_end());
+        output.push('\n');
+    }
+    Ok(output)
+}
+
+fn demo_tick(app: &mut App, jobs: &[data::Job], tick: i64) {
+    let mut jobs = jobs.to_vec();
+    for job in &mut jobs {
+        trace::simulate(job, tick);
+        job.elapsed = job.elapsed.map(|s| s.saturating_add_signed(tick));
+    }
+    app.update(jobs);
+}
+
+fn main() -> Result<()> {
+    let args = Args::parse();
+    let settings = config::Settings::load(&args)?;
+    let mut app = settings.app()?;
+    if args.print_config {
+        print!("{}", toml::to_string_pretty(&settings)?);
+        return Ok(());
+    }
+    let theme = settings.theme()?;
+    let mut demo = vec![];
+    let mut updates = None;
+    if args.demo {
+        demo = data::demo()?;
+        demo.retain(|j| settings.cluster.as_ref().is_none_or(|s| j.cluster == *s));
+        app.demo = true;
+        app.update_ms = 1000;
+        app.status = "DEMO  ·  simulated history".into();
+        for tick in -180..=0 {
+            demo_tick(&mut app, &demo, tick)
+        }
+    } else if args.snapshot {
+        let frame = live::snapshot(&settings.hub()?, settings.cluster.as_deref())?;
+        app.status = frame.status;
+        app.update(frame.jobs);
+    } else {
+        updates = Some(live::start(
+            settings.hub()?,
+            settings.cluster,
+            Duration::from_millis(app.update_ms),
+        ));
+    }
+    if args.snapshot {
+        let height = if app.focus { 42 } else { 28 };
+        print!("{}", snapshot(&mut app, &theme, 136, height)?);
+        return Ok(());
+    }
+    let start = Instant::now();
+    let mut last_demo = start;
+    let mut last_success = None;
+    let mut term = ratatui::init();
+    let result = (|| -> Result<()> {
+        loop {
+            let tick = start.elapsed().as_secs() as i64;
+            if let Some(poller) = &updates {
+                match poller.frames.try_recv() {
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        app.status = "STALE  ·  polling thread stopped  ·  restart iristop".into();
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    Ok(update) => match update {
+                        Ok(frame) => {
+                            last_success = Some(tick);
+                            app.status = frame.status;
+                            app.update(frame.jobs);
+                        }
+                        Err(e) => {
+                            let age = last_success
+                                .map(|t| format!("last success {}s before error", tick - t))
+                                .unwrap_or_else(|| "no data".into());
+                            app.status = format!("STALE  ·  {e:#}  ·  {age}  ·  retrying");
+                        }
+                    },
+                }
+            } else if last_demo.elapsed() >= Duration::from_millis(app.update_ms) {
+                demo_tick(&mut app, &demo, tick);
+                last_demo = Instant::now();
+            }
+            term.draw(|f| ui::draw(f, &mut app, &theme))?;
+            if event::poll(Duration::from_millis(200))?
+                && let Event::Key(key) = event::read()?
+                && key.kind != KeyEventKind::Release
+            {
+                let before = app.update_ms;
+                if app.input(key) {
+                    break;
+                }
+                if before != app.update_ms
+                    && let Some(poller) = &updates
+                {
+                    let _ = poller.intervals.send(Duration::from_millis(app.update_ms));
+                }
+            }
+        }
+        Ok(())
+    })();
+    ratatui::restore();
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use columns::Column;
+    use config::btop_vim_keys;
+    use crossterm::event::{KeyCode::*, KeyEvent, KeyModifiers};
+    fn app() -> App {
+        let mut app = App::new(columns::DEFAULT.to_vec(), String::new());
+        app.update(data::demo().unwrap());
+        app
+    }
+    fn press(app: &mut App, code: event::KeyCode) {
+        assert!(!app.input(KeyEvent::new(code, KeyModifiers::NONE)))
+    }
+    #[test]
+    fn interval_keys_follow_steps_and_leave_filter_text_alone() {
+        let mut app = app();
+        let old_history = app.history.clone();
+        app.update_ms = 12_500;
+        press(&mut app, Char('+'));
+        assert_eq!(app.update_ms, 15_000);
+        press(&mut app, Char('='));
+        assert_eq!(app.update_ms, 30_000);
+        assert!(
+            snapshot(&mut app, &Theme::default(), 80, 24)
+                .unwrap()
+                .contains("− 30s +")
+        );
+        for _ in 0..15 {
+            press(&mut app, Char('-'));
+        }
+        assert_eq!(app.update_ms, 10_000);
+        app.demo = true;
+        for _ in 0..5 {
+            press(&mut app, Char('-'));
+        }
+        assert_eq!(app.update_ms, 1_000);
+        for _ in 0..20 {
+            press(&mut app, Char('+'));
+        }
+        assert_eq!(app.update_ms, 3_600_000);
+        assert_eq!(app.history, old_history);
+        press(&mut app, Char('/'));
+        for c in "name=sample-+".chars() {
+            press(&mut app, Char(c));
+        }
+        assert_eq!(app.filter, "name=sample-+");
+        assert_eq!(app.update_ms, 3_600_000);
+    }
+
+    #[test]
+    fn vim_preference_and_cli_override() {
+        assert_eq!(btop_vim_keys("# vim_keys = true\nother = True"), None);
+        assert_eq!(btop_vim_keys("vim_keys = True # navigation"), Some(true));
+        assert_eq!(btop_vim_keys("vim_keys=false"), Some(false));
+        for (args, expected) in [
+            (vec!["iristop"], None),
+            (vec!["iristop", "--vim-keys", "--demo"], Some(true)),
+            (vec!["iristop", "--vim-keys=false"], Some(false)),
+        ] {
+            assert_eq!(Args::try_parse_from(args).unwrap().vim_keys, expected);
+        }
+    }
+
+    #[test]
+    fn vim_navigation_matches_arrow_keys_and_preserves_filter_input() {
+        let mut arrows = app();
+        let mut app = app();
+        for (letter, key) in [
+            ('j', Down),
+            ('k', Up),
+            ('G', End),
+            ('g', Home),
+            ('h', Left),
+            ('l', Right),
+            ('H', F(1)),
+        ] {
+            press(&mut app, Char(letter));
+            press(&mut arrows, key);
+            assert_eq!(app.selected, arrows.selected);
+            assert_eq!(app.sort, arrows.sort);
+            assert_eq!(app.mode, arrows.mode);
+        }
+        press(&mut app, Esc);
+        press(&mut app, Char('/'));
+        for c in "hjklgGH/v".chars() {
+            press(&mut app, Char(c));
+        }
+        assert_eq!(app.filter, "hjklgGH/v");
+        press(&mut app, Esc);
+        assert!(app.filter.is_empty());
+        press(&mut app, Char('/'));
+        for c in "user:kai".chars() {
+            press(&mut app, Char(c));
+        }
+        press(&mut app, Down);
+        assert_eq!(app.mode, app::Mode::List);
+        assert_eq!(app.rows.len(), 2);
+    }
+
+    #[test]
+    fn vim_column_picker_and_toggle() {
+        let mut app = app();
+        press(&mut app, Char('o'));
+        press(&mut app, Char('j'));
+        press(&mut app, Char('l'));
+        assert_eq!(app.width(Column::User), 17);
+        press(&mut app, Char('h'));
+        assert_eq!(app.width(Column::User), 16);
+        press(&mut app, Char('v'));
+        press(&mut app, Esc);
+        press(&mut app, Char('j'));
+        assert_eq!(app.selected, 0);
+        press(&mut app, Down);
+        assert_eq!(app.selected, 1);
+        press(&mut app, Char('h'));
+        assert_eq!(app.mode, app::Mode::Help);
+    }
+    #[test]
+    fn selection_follows_identity_through_refresh_and_sort() {
+        let mut app = app();
+        let key = app.current().unwrap().key();
+        press(&mut app, Right);
+        assert_eq!(app.sort, Column::Sm);
+        press(&mut app, Char('r'));
+        let mut jobs = data::demo().unwrap();
+        jobs.reverse();
+        app.update(jobs);
+        assert_eq!(app.current().unwrap().key(), key);
+        assert_eq!(app.history.len(), 2);
+        press(&mut app, Char('F'));
+        let view = snapshot(&mut app, &Theme::default(), 120, 25).unwrap();
+        assert!(view.contains("selected"));
+        assert_eq!(view.matches('›').count(), 2);
+    }
+    #[test]
+    fn tree_filter_and_columns() {
+        let mut app = app();
+        press(&mut app, Char('e'));
+        press(&mut app, Char(' '));
+        assert_eq!(app.rows.len(), 7);
+        press(&mut app, Char('f'));
+        for c in "user:sol".chars() {
+            press(&mut app, Char(c))
+        }
+        assert_eq!(app.rows.len(), 2);
+        press(&mut app, Esc);
+        assert_eq!(app.rows.len(), 7);
+        press(&mut app, Char('o'));
+        press(&mut app, Char(' '));
+        assert!(!app.columns.contains(&Column::Name));
+        press(&mut app, Enter);
+        assert_eq!(app.sort, Column::Name);
+        assert!(app.columns.contains(&Column::Name));
+    }
+    #[test]
+    fn user_width_in_demo_picker_and_cli() {
+        let mut app = app();
+        let theme = Theme::default();
+        assert_eq!(app.width(Column::User), 16);
+        assert!(
+            snapshot(&mut app, &theme, 136, 28)
+                .unwrap()
+                .contains("ada-lovelace")
+        );
+        press(&mut app, Char('o'));
+        press(&mut app, Down);
+        press(&mut app, Right);
+        assert_eq!(app.width(Column::User), 17);
+        press(&mut app, Esc);
+        let args = Args::try_parse_from(["iristop", "--width", "user=8"]).unwrap();
+        app.widths.extend(args.width);
+        assert!(
+            snapshot(&mut app, &theme, 136, 28)
+                .unwrap()
+                .contains("ada-lov…")
+        );
+        assert!(parse_width("user=3").is_err());
+        assert!(parse_width("unknown=12").is_err());
+    }
+    #[test]
+    fn focus_retains_history_and_pages_both_panels() {
+        let mut app = app();
+        let demo = data::demo().unwrap();
+        for tick in -181..=0 {
+            demo_tick(&mut app, &demo, tick)
+        }
+        let job = app.current().unwrap();
+        assert_eq!(job.traces[0].len(), 10);
+        assert_eq!(job.traces[1].len(), 60);
+        let stalled = &job.traces[1][44];
+        assert_eq!(stalled.history.len(), trace::SAMPLES);
+        assert_eq!(stalled.value, Some(0.));
+        assert!(job.sm.unwrap() > 85.);
+        press(&mut app, Char('F'));
+        let theme = Theme::default();
+        let view = snapshot(&mut app, &theme, 136, 42).unwrap();
+        assert!(view.contains("07.2") && view.contains("09.5"));
+        let compact = snapshot(&mut app, &theme, 80, 24).unwrap();
+        assert!(!compact.contains("09.5"));
+        press(&mut app, Char('['));
+        assert!(snapshot(&mut app, &theme, 80, 24).unwrap().contains("09.5"));
+        press(&mut app, Char(']'));
+        assert_eq!(app.detail_page, 0);
+        press(&mut app, Char('F'));
+        assert!(
+            !snapshot(&mut app, &theme, 136, 42)
+                .unwrap()
+                .contains("07.2")
+        );
+    }
+
+    #[test]
+    fn details_use_terminal_width_and_scroll_and_leaves_do_not_fold() {
+        let mut app = app();
+        press(&mut app, Char('e'));
+        press(&mut app, End);
+        press(&mut app, Char(' '));
+        assert!(app.folded.is_empty());
+        let index = app.rows[app.selected].0;
+        let long = "a-job-with-a-long-and-distinctive-name";
+        app.jobs[index].name = long.into();
+        press(&mut app, Enter);
+        let theme = Theme::default();
+        assert!(snapshot(&mut app, &theme, 96, 12).unwrap().contains(long));
+        press(&mut app, End);
+        assert!(snapshot(&mut app, &theme, 96, 12).unwrap().contains("busy"));
+    }
+
+    #[test]
+    fn resize_and_empty_filter() {
+        let mut app = app();
+        let theme = Theme::default();
+        for (w, h) in [(1, 1), (29, 8), (30, 6), (45, 15), (80, 24), (136, 28)] {
+            let view = snapshot(&mut app, &theme, w, h).unwrap();
+            assert_eq!(view.lines().count(), h as usize);
+            if w >= 80 {
+                assert!(view.contains("GPUs") && view.contains("HBM"));
+            }
+        }
+        app.filter = "gpus>9999".into();
+        app.update(data::demo().unwrap());
+        assert!(
+            snapshot(&mut app, &theme, 80, 24)
+                .unwrap()
+                .contains("No matching")
+        );
+    }
+}

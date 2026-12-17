@@ -1,0 +1,160 @@
+# iristop
+
+A read-only terminal monitor for Iris clusters. Each row is an Iris job. The header shows GPU activity across reporting devices, including idle ones. Two color-coded heatmaps follow CPU and GPU activity by job. Rust, Ratatui and Crossterm provide incremental terminal drawing, keyboard input and a test backend for offline snapshots.
+
+## Run
+
+```sh
+nix run . -- --demo --focus
+nix run . -- --demo --cluster demo-amber
+nix run . -- --demo --filter 'gpus>=4 band:batch'
+nix run . -- --demo --snapshot --columns name,cluster,device,gpus,sm,cpu,mem,hbm,copy
+```
+
+With Cargo and Rust 1.88 or newer, use `cargo run --locked -- --demo`. For live data, put `cloudflared` on PATH and configure your trusted Iris hub in `~/.config/iristop/iristop.toml`. The Nix package supplies cloudflared. Replace these fictional values before running `iristop`.
+
+```toml
+hub_host = "iris.example.org"
+hub_cluster = "demo-hub"
+```
+
+`hub_host` is a DNS hostname without a scheme, port or path. `hub_cluster` is the cluster name used for the hub’s own jobs and defaults to `hub`. Keep deployment details in a private configuration. Nix-generated files are readable by other local users. Only load configuration files you trust. Leave credentials out of the file. iristop reads the cached Cloudflare Access token in memory for the configured HTTPS origin and sends it only to that same origin. Redirects are disabled. If your session expires, refresh it with your normal Iris login procedure. Demo mode works without a hub or login.
+
+By default the live view includes all reporting clusters. `--cluster` scopes both the header and the job list. An interactive filter narrows just the list and charts. `--snapshot` renders one 136 × 28 text frame (136 × 42 when focused) with the first page of results. `--demo` is completely offline and uses fictional jobs and simulated history.
+
+## Try the focused view
+
+Run `iristop --demo --focus`. The simulated pretrain job has 10 tasks and 60 fictional GPUs. Watch CPU task `07` spike when GPU `07.2` goes idle for 15 seconds every 32 seconds. The summary strip above each grid shows how much the job average conceals. Press `F` to return to the overview. Move between jobs with ↑ / ↓ and use `[` / `]` to page through larger grids.
+
+Each CPU graph shows one running task’s usage relative to its request. Each SM graph shows the average fraction of active streaming multiprocessors on one GPU. Labels use a job-local node number ordered by the first running task on each node, then the DCGM GPU index. The histories follow task attempts and GPU UUIDs while you browse other jobs. Missing or ambiguous placement leaves a gap. If the GPU count is unchanged, the grid retains its last labels for up to eight missed polls, with no current reading. Live history starts at launch. Focusing never sends extra requests.
+
+## Configuration
+
+Use `iristop --print-config` to see the effective startup settings as TOML without contacting Iris. iristop reads these in order, with later settings taking precedence.
+
+1. System defaults in `/etc/iristop/iristop.toml`.
+2. User preferences in `$XDG_CONFIG_HOME/iristop/iristop.toml`, normally `~/.config/iristop/iristop.toml`.
+3. Command-line options, including individual `--width` overrides.
+
+Use `--config PATH` to replace both TOML files for one run. Widths merge by column. The column list replaces the previous list. Interactive changes stay in memory, so iristop leaves managed configuration files untouched. To preview changes offline, run `iristop --config ./iristop.toml --demo`.
+
+This example uses [btop setting names](https://github.com/aristocratos/btop/blob/v1.4.8/src/btop_config.cpp#L70-L115) where the controls correspond. Use lowercase TOML booleans. The `proc_` options control the job table.
+
+```toml
+cluster = "demo-amber"
+update_ms = 15000
+vim_keys = true
+shown_boxes = "cpu gpu0 proc"
+proc_sorting = "gpus"
+proc_reversed = false
+proc_tree = false
+proc_filter = "gpus>=4"
+focus = false
+columns = ["name", "user", "band", "device", "gpus", "sm", "cpu", "mem", "hbm"]
+
+[widths]
+user = 20
+```
+
+- Omit `cluster` or use an empty string for all clusters. `update_ms` accepts 10,000 to 3,600,000 milliseconds. The CLI flag `--refresh` uses seconds.
+- `shown_boxes` is a space-separated list of panels. Use `cpu` for CPU history, `gpu0` or `sm` for SM history, and `proc` or `jobs` for the table. `focus` limits both heatmaps to the selected job.
+- `proc_sorting` takes an enabled column key. The fallback is `gpus` when enabled, otherwise the first column. `proc_reversed = true` changes descending order to ascending.
+- `color_theme = "stylix"` searches for `stylix.theme` in the user's `iristop/themes` and `btop/themes` directories, then `/etc/iristop/themes`. A full file path also works. Use `"Default"` for the built-in palette or omit the setting to use the installed theme. Set `theme_background = false` for the terminal background.
+
+## Keyboard
+
+iristop follows [btop's Vim bindings](https://github.com/aristocratos/btop/blob/v1.4.8/src/btop_input.cpp#L205-L219) and, unless configured in iristop, reads `vim_keys` from `$XDG_CONFIG_HOME/btop/btop.conf` (usually `~/.config/btop/btop.conf`). If the setting is absent, iristop enables Vim keys. Override it with `--vim-keys` or `--vim-keys=false`. To toggle for the current session, press `o`, then `v`, then Esc.
+
+With Vim keys enabled, **j / k** move down / up, **h / l** cycle sort columns, and **g / G** jump to the first / last job. In the column picker, h / l adjust the width. Help moves from h to **H**. Arrow keys, ? and / work in both modes. Try `/gpus>=4` followed by Enter to see jobs using at least four GPUs.
+
+| Key | Action |
+| --- | --- |
+| ↑ ↓, PgUp PgDn, Home End | Move the selection. A refresh keeps the same job selected when possible. |
+| ← → and r | Cycle the enabled sort columns and reverse the order. Missing values sort last. |
+| f or / | Edit the live filter. Enter or ↓ accepts, Esc cancels, Delete clears. Esc or Delete in the list clears the current filter, including a startup filter. Navigation letters are literal while typing. |
+| o or F2 | Choose columns. Move with ↑ ↓, resize with ← →, toggle with Space, sort by a column with Enter, close with Esc. |
+| Enter | Inspect one job. Use ↑ ↓ or PgUp PgDn to scroll and Esc to close. |
+| e and Space | Toggle the parent/child job tree and fold or unfold a branch. Sorting applies within each group. |
+| + or =, − | Lengthen or shorten the update interval for this session. |
+| 1, 5, 4 | Toggle CPU history, SM history and the job list independently. |
+| F | Toggle per-task CPU and per-GPU histories for the selected job. |
+| [ and ] | Page through focused graphs. |
+| ? or F1 | Help |
+| q or Ctrl+C | Quit from the list. Ctrl+C works in any mode. |
+
+The header shows the selected interval. Press `+` or `=` for less frequent updates and `-` for more frequent updates. Live steps are 10, 15, 30, 60, 120, 300, 600, 900, 1800 and 3600 seconds. The demo starts at one second and also offers two and five seconds. Changes apply to the current wait and leave existing samples intact. Each graph column represents one sample, so the time between columns can vary.
+
+The table keeps the sort field and prioritizes resource readings in narrow terminals. Use `--columns` to choose a startup order. User defaults to 16 cells. Set a startup width with `--width user=24`, or repeat the flag for other columns. Widths range from the header length to 128 cells. Job uses spare space unless you set its width explicitly. Changes in the options menu last until exit.
+
+Filter terms are case-insensitive and separated by spaces. All must match. A plain term searches every field, including hidden columns. Use `user:ada` for a substring, `cluster=demo-amber` for an exact match, `band!=batch` to exclude batch jobs while keeping jobs with unknown bands, or `sm:?` for a missing reading. Numbers accept `=`, `!=`, `<`, `<=`, `>`, `>=`. Compare unrounded values with expressions such as `elapsed>2h cpu<20% gpus>=4`. Elapsed units are seconds by default, or s, m, h and d.
+
+## What the numbers mean
+
+The live client sends three read-only SELECT queries through the Iris dashboard’s Finelog StatsService.Query Connect JSON API and decodes Arrow IPC responses. The validated hub label fills in missing cluster names. All filters and sorting run locally. There are no per-job calls, admin operations, direct spoke connections or workload controls.
+
+| Default column keys | Source and meaning |
+| --- | --- |
+| `name user cluster` | [Job inventory](src/sql/jobs.sql) from Finelog's `iris.controller_db__jobs`. User is the friendly owner, cluster is the executing cluster. |
+| `band device` | `iris.controller_db__job_config.priority_band` and the requested accelerator kind and type. The device column distinguishes CPU, GPU and TPU. Tracking tags have separate semantics. |
+| `elapsed retries` | Time since the job started. Retries sum the latest zero-based attempt ID per task, including reattempts after preemption. An incomplete set of attempts gives an unknown retry count. |
+| `nodes gpus` | Distinct node names or worker IDs from the latest running attempts in `iris.controller_db__task_attempts`. GPU count is requested GPUs per task times running tasks. Pending jobs can request GPUs while using zero. |
+| `cpu mem` | [Latest task samples](src/sql/tasks.sql) from `iris.task`. Sum CPU millicores and memory MiB across running tasks, then divide by their total CPU and RAM requests. Values can exceed 100%. |
+| `sm hbm` | [DCGM readings](src/sql/nodes.sql) from `telemetry_v1.node_agent`. SM is 100 times the mean `gpu_sm_active_ratio` (DCGM SM_ACTIVE) across allocated GPUs. HBM is summed framebuffer bytes used divided by summed total bytes. |
+
+Optional keys are `id parent state backend category tasks running cores ram peak submitted copy busy`. Cores and RAM (GiB) are requests per task. Peak sums the individual reported memory peaks in GiB, which may occur at different times. Submitted is Unix milliseconds. Category comes from job tracking tags. **Busy** measures the percentage of time that a GPU runs kernels (`gpu_utilization_percent`, as in nvidia-smi). A kernel using just a few SMs can keep the GPU busy. The Iris node agent publishes SM activity separately. If profiling is unavailable, SM stays blank. **Copy** is the separate DCGM memory activity percentage, `gpu_memory_copy_utilization_percent`. Neither memory metric measures throughput in bytes per second.
+
+The header weights each reporting GPU equally. Its GPU coverage can differ from the allocation count because idle devices contribute readings and some nodes lack telemetry. Per-job SM and HBM require fresh task samples, unambiguous placement and a job occupying all observed GPUs on each of its nodes. Shared, incomplete or unavailable readings show `—`. A gap in a chart is `·`. Iris's Kubernetes task collector currently leaves the per-attempt accelerator fields empty. To support shared nodes upstream, map allocated GPU UUIDs to pods in the node agent, populate `iris.task.accelerator_util_pct` and `accelerator_mem_bytes`, and add an accelerator capacity field.
+
+## Freshness and coverage
+
+- The background thread issues two sequential metrics queries, then waits 15 seconds by default. `--refresh` accepts 10 to 3600 seconds. Each query covers the last 120 seconds. The charts retain the last 180 successful polls in memory, newest on the right. Several polls may see the same forwarded sample.
+- A third query on startup and at most once per 90 seconds caches the inventory. It checks for a root heartbeat in `iris.task_state` within three minutes, then selects the latest job and attempt records from a 37-day window, following the longer lookback in the Iris observability examples. This excludes stale historical rows whose final update never arrived. Jobs or placements older than the window and clusters with delayed forwarding can be missing. Finelog is eventually consistent and the three reads are separate snapshots.
+- The Iris job keys include cluster and submission times. Task samples must match the attempt number and fall after its start. The hub clock determines sample freshness. Each query is capped at 50,000 rows and 64 MiB across the fleet. Exceeding either cap fails the entire refresh, even with a cluster filter, to avoid presenting partial totals. On a failed refresh the UI marks the previous frame stale and retries with exponential backoff.
+- The CLI does no writing on the hub. It keeps credentials, history and filter state in memory. Live output can contain job and user names. The output of `--print-config` includes any configured hub and cluster names. Use demo mode for public captures.
+
+## Themes and Nix
+
+Pass `--theme path/to/file.theme` to override `color_theme`. With neither option set, install a theme at `$XDG_CONFIG_HOME/iristop/theme.theme` (default `~/.config/iristop/theme.theme`) or `/etc/iristop/theme.theme`, in that order. The [btop theme format](https://github.com/aristocratos/btop/blob/v1.4.8/themes/adapta.theme) accepts quoted `#RRGGBB`, two-digit gray, decimal RGB and an empty background for transparency.
+
+```ini
+theme[main_bg]=""
+theme[main_fg]="#e0e6f0"
+theme[proc_box]="110 210 187"
+theme[cpu_start]="#4781cc"
+theme[cpu_mid]="#58d9c6"
+theme[cpu_end]="#ffca60"
+```
+
+GPU colors default to the CPU colors. Set `gpu_box` and `gpu_start`, `gpu_mid`, `gpu_end` for separate colors. The table uses the `process` gradient. Unused btop colors are accepted.
+
+The flake exposes `packages.default`, `devShells.default`, `nixosModules.default` and `homeManagerModules.default`. See [Nix setup](nix/README.md) for full examples. With Stylix already managing btop, add this to the Home Manager module in which your flake inputs are available.
+
+```nix
+{
+  imports = [ inputs.iristop.homeManagerModules.default ];
+  programs.iristop = {
+    enable = true;
+    theme = config.programs.btop.themes.stylix;
+    settings = {
+      hub_host = "iris.example.org";
+      hub_cluster = "demo-hub";
+      vim_keys = config.programs.btop.settings.vim_keys or true;
+      theme_background = config.programs.btop.settings.theme_background or true;
+      proc_sorting = "gpus";
+      widths.user = 20;
+    };
+  };
+}
+```
+
+## Development
+
+```sh
+nix develop
+cargo test --locked
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+nix flake check
+```
+
+The flake checks build the package, run Rust tests, compare module theme outputs and render a packaged demo. The tests need no login. All fixture values are synthetic. The three `fixtures/recorded-*.json` files preserve the field names and types of recorded API responses. The Arrow streams were rebuilt from scratch with fictional rows. The remaining fixtures cover multi-job joins, missing data and the demo.

@@ -1,0 +1,341 @@
+use std::cmp::Ordering;
+
+use crate::data::Job;
+
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, serde::Deserialize, serde::Serialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Column {
+    Name,
+    User,
+    Cluster,
+    Band,
+    Device,
+    Elapsed,
+    Retries,
+    Nodes,
+    Gpus,
+    Sm,
+    Cpu,
+    Mem,
+    Hbm,
+    Id,
+    Parent,
+    State,
+    Backend,
+    Category,
+    Tasks,
+    Running,
+    Cores,
+    Ram,
+    Peak,
+    Submitted,
+    Copy,
+    Busy,
+}
+
+use Column::*;
+
+pub const DEFAULT: &[Column] = &[
+    Name, User, Cluster, Band, Device, Elapsed, Retries, Nodes, Gpus, Sm, Cpu, Mem, Hbm,
+];
+
+pub const ALL: &[Column] = &[
+    Name, User, Cluster, Band, Device, Elapsed, Retries, Nodes, Gpus, Sm, Cpu, Mem, Hbm, Id,
+    Parent, State, Backend, Category, Tasks, Running, Cores, Ram, Peak, Submitted, Copy, Busy,
+];
+
+enum Value<'a> {
+    Text(&'a str),
+    Number(f64),
+}
+
+impl Column {
+    // Stable filter key, header, default width in terminal cells.
+    fn metadata(self) -> (&'static str, &'static str, u16) {
+        match self {
+            Name => ("name", "Job", 14),
+            User => ("user", "User", 16),
+            Cluster => ("cluster", "Cluster", 14),
+            Band => ("band", "Band", 11),
+            Device => ("device", "Device", 10),
+            Elapsed => ("elapsed", "Elapsed", 9),
+            Retries => ("retries", "Retry", 5),
+            Nodes => ("nodes", "Nodes", 5),
+            Gpus => ("gpus", "GPUs", 5),
+            Sm => ("sm", "SM", 5),
+            Cpu => ("cpu", "CPU", 5),
+            Mem => ("mem", "Mem", 5),
+            Hbm => ("hbm", "HBM", 5),
+            Id => ("id", "Job ID", 26),
+            Parent => ("parent", "Parent", 24),
+            State => ("state", "State", 10),
+            Backend => ("backend", "Backend", 12),
+            Category => ("category", "Category", 14),
+            Tasks => ("tasks", "Tasks", 6),
+            Running => ("running", "Running", 7),
+            Cores => ("cores", "Cores/task", 10),
+            Ram => ("ram", "GiB/task", 9),
+            Peak => ("peak", "Peak GiB", 9),
+            Busy => ("busy", "GPU busy", 8),
+            Copy => ("copy", "GPU copy", 8),
+            Submitted => ("submitted", "Submit (ms)", 13),
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        self.metadata().0
+    }
+
+    pub fn title(self) -> &'static str {
+        self.metadata().1
+    }
+
+    pub fn width_range(self) -> std::ops::RangeInclusive<u16> {
+        self.title().len() as u16..=128
+    }
+
+    pub fn width(self) -> u16 {
+        self.metadata().2
+    }
+
+    // Use the same unrounded values for sorting and predicates. Epoch milliseconds
+    // and Iris resource counts are small enough for exact integer storage in f64.
+    fn value(self, job: &Job) -> Option<Value<'_>> {
+        let value = match self {
+            Name => Value::Text(&job.name),
+            User => Value::Text(&job.user),
+            Cluster => Value::Text(&job.cluster),
+            Band => Value::Text(&job.band),
+            Device => Value::Text(&job.device),
+            Id => Value::Text(&job.id),
+            Parent => Value::Text(&job.parent),
+            State => Value::Text(&job.state),
+            Backend => Value::Text(&job.backend),
+            Category => Value::Text(&job.category),
+            Elapsed => Value::Number(job.elapsed? as f64),
+            Retries => Value::Number(job.retries? as f64),
+            Nodes => Value::Number(job.nodes? as f64),
+            Gpus => Value::Number(job.gpus? as f64),
+            Sm => Value::Number(job.sm?),
+            Cpu => Value::Number(job.cpu?),
+            Mem => Value::Number(job.mem?),
+            Hbm => Value::Number(job.hbm?),
+            Busy => Value::Number(job.busy?),
+            Copy => Value::Number(job.copy?),
+            Tasks => Value::Number(job.tasks as f64),
+            Running => Value::Number(job.running as f64),
+            Cores => Value::Number(job.cores?),
+            Ram => Value::Number(job.ram?),
+            Peak => Value::Number(job.peak?),
+            Submitted => Value::Number(job.submitted as f64),
+        };
+        match value {
+            Value::Text("") => None,
+            Value::Number(n) if !n.is_finite() => None,
+            _ => Some(value),
+        }
+    }
+
+    pub fn display(self, job: &Job) -> String {
+        match self.value(job) {
+            None => "—".to_owned(),
+            Some(Value::Text(text)) => text.to_owned(),
+            Some(Value::Number(n)) => match self {
+                Elapsed => duration(n as u64),
+                Sm | Cpu | Mem | Hbm | Copy | Busy => format!("{n:.0}%"),
+                Cores | Ram | Peak => format!("{n:.1}"),
+                _ => n.to_string(),
+            },
+        }
+    }
+
+    pub fn compare(self, a: &Job, b: &Job, descending: bool) -> Ordering {
+        let order = match (self.value(a), self.value(b)) {
+            (Some(Value::Text(x)), Some(Value::Text(y))) => {
+                let lexical = || x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase());
+                if self == Band {
+                    priority(x).cmp(&priority(y)).then_with(lexical)
+                } else {
+                    lexical()
+                }
+            }
+            (Some(Value::Number(x)), Some(Value::Number(y))) => x.total_cmp(&y),
+            (None, Some(_)) => return Ordering::Greater,
+            (Some(_), None) => return Ordering::Less,
+            _ => Ordering::Equal,
+        };
+        if descending { order.reverse() } else { order }
+    }
+
+    fn number(self, literal: &str) -> Option<f64> {
+        let (n, scale) = match self {
+            Elapsed => match literal.as_bytes().last()? {
+                b's' => (&literal[..literal.len() - 1], 1.),
+                b'm' => (&literal[..literal.len() - 1], 60.),
+                b'h' => (&literal[..literal.len() - 1], 3600.),
+                b'd' => (&literal[..literal.len() - 1], 86400.),
+                _ => (literal, 1.),
+            },
+            Sm | Cpu | Mem | Hbm | Copy | Busy => {
+                (literal.strip_suffix('%').unwrap_or(literal), 1.)
+            }
+            _ => (literal, 1.),
+        };
+        let result = n.parse::<f64>().ok()? * scale;
+        result.is_finite().then_some(result)
+    }
+}
+
+fn priority(band: &str) -> usize {
+    ["scavenger", "batch", "interactive", "production", "system"]
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(band))
+        .map_or(0, |i| i + 1)
+}
+
+fn duration(seconds: u64) -> String {
+    let hours = seconds / 3600;
+    let minutes = seconds / 60 % 60;
+    if hours >= 24 {
+        format!("{}d{:02}:{minutes:02}", hours / 24, hours % 24)
+    } else {
+        format!("{hours:02}:{minutes:02}:{:02}", seconds % 60)
+    }
+}
+
+pub fn matches(job: &Job, filter: &str) -> bool {
+    filter.split_whitespace().all(|term| {
+        let lower = term.to_lowercase();
+        let contains = |col: Column, text: &str| col.display(job).to_lowercase().contains(text);
+        let Some(pos) = lower.find([':', '!', '<', '>', '=']) else {
+            return ALL.iter().any(|&col| contains(col, &lower));
+        };
+        let (key, expr) = lower.split_at(pos);
+        let Some(&col) = ALL.iter().find(|col| col.key() == key) else {
+            return false;
+        };
+        let Some((op, rhs)) = ["!=", "<=", ">=", "=", "<", ">", ":"]
+            .into_iter()
+            .find_map(|op| expr.strip_prefix(op).map(|rhs| (op, rhs)))
+        else {
+            return false;
+        };
+        if op == ":" {
+            return if rhs == "?" {
+                col.value(job).is_none()
+            } else {
+                contains(col, rhs)
+            };
+        }
+        if rhs.is_empty() {
+            return false;
+        }
+        let order = match col.value(job) {
+            Some(Value::Number(x)) => {
+                let Some(y) = col.number(rhs) else {
+                    return false;
+                };
+                x.total_cmp(&y)
+            }
+            Some(Value::Text(s)) if op == "=" || op == "!=" => s.to_lowercase().as_str().cmp(rhs),
+            None => return op == "!=",
+            _ => return false,
+        };
+        match op {
+            "=" => order.is_eq(),
+            "!=" => order.is_ne(),
+            ">" => order.is_gt(),
+            ">=" => order.is_ge(),
+            "<" => order.is_lt(),
+            "<=" => order.is_le(),
+            _ => false,
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn unique_keys_and_default_width() {
+        let mut keys = HashSet::new();
+        for &col in ALL {
+            assert!(keys.insert(col.key()));
+            assert!(col.title().len() <= col.width() as usize);
+        }
+        assert!(ALL.starts_with(DEFAULT));
+        assert!(DEFAULT.iter().map(|col| col.width() + 1).sum::<u16>() <= 125);
+    }
+
+    #[test]
+    fn compare_numeric_and_missing() {
+        let a = Job {
+            cpu: Some(100.1),
+            gpus: Some(2),
+            ..Default::default()
+        };
+        let b = Job {
+            cpu: Some(100.2),
+            gpus: Some(10),
+            ..Default::default()
+        };
+        assert_eq!(Cpu.display(&a), Cpu.display(&b));
+        assert!(Cpu.compare(&a, &b, true).is_gt());
+        assert!(Gpus.compare(&a, &b, false).is_lt());
+        for desc in [false, true] {
+            assert!(Cpu.compare(&a, &Job::default(), desc).is_lt());
+            assert!(Cpu.compare(&Job::default(), &a, desc).is_gt());
+        }
+    }
+
+    #[test]
+    fn compare_priority_by_scheduler_rank() {
+        let a = Job {
+            band: "SYSTEM".into(),
+            ..Default::default()
+        };
+        let b = Job {
+            band: "scavenger".into(),
+            ..Default::default()
+        };
+        assert!(Band.compare(&a, &b, true).is_lt());
+    }
+
+    #[test]
+    fn predicates_include_hidden_columns_and_distinguish_unknown_from_zero() {
+        let job = Job {
+            name: "Warmup".into(),
+            user: "Sam".into(),
+            category: "Pre-Training".into(),
+            elapsed: Some(7200),
+            sm: Some(0.),
+            gpus: Some(8),
+            ..Default::default()
+        };
+        assert!(matches(&job, "warm USER:am category=pre-training"));
+        assert!(matches(
+            &job,
+            "training gpus>=8 sm=0% elapsed>1.5h elapsed<=120m"
+        ));
+        assert!(matches(&job, "cpu:? sm<1 user!=alex band!=batch cpu!=0"));
+        for invalid in [
+            "sm:?",
+            "cpu=0",
+            "gpus>8",
+            "elapsed>2h",
+            "sm>=",
+            "user=s",
+            "sm!=0",
+            "sm<NaN",
+            "x:1",
+        ] {
+            assert!(!matches(&job, invalid), "{invalid}");
+        }
+        assert_eq!(Elapsed.display(&job), "02:00:00");
+        assert_eq!(duration(90060), "1d01:01");
+    }
+}
