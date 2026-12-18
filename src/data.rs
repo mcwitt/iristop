@@ -205,6 +205,43 @@ pub fn fleet_sm(nodes: &[Node], cluster: Option<&str>, now: i64) -> Option<(u64,
     }
 }
 
+/// Use all reporting nodes, even for clusters with no capacity heartbeat.
+pub fn add_telemetry(
+    capacity: &mut Vec<crate::overview::Capacity>,
+    nodes: &[Node],
+    scope: Option<&str>,
+    now: i64,
+) {
+    let mut hbm = BTreeMap::new();
+    for n in nodes
+        .iter()
+        .filter(|n| scope.is_none_or(|s| s == n.cluster) && now - n.sampled <= 120_000)
+    {
+        let totals = hbm.entry(&n.cluster).or_insert((0., 0.));
+        if let (Some(used), Some(total)) = (n.used, n.capacity)
+            && total > 0.
+        {
+            totals.0 += used;
+            totals.1 += total;
+        }
+    }
+    for (cluster, (used, total)) in hbm {
+        let i = capacity
+            .iter()
+            .position(|c| &c.cluster == cluster)
+            .unwrap_or_else(|| {
+                capacity.push(crate::overview::Capacity {
+                    cluster: cluster.clone(),
+                    ..Default::default()
+                });
+                capacity.len() - 1
+            });
+        capacity[i].sm = fleet_sm(nodes, Some(cluster), now).map(|(_, sm)| sm);
+        capacity[i].hbm = percent(used, Some(total));
+    }
+    capacity.sort_by(|a, b| a.cluster.cmp(&b.cluster));
+}
+
 pub fn assemble(
     placements: &[Placement],
     samples: &[Sample],
@@ -459,6 +496,12 @@ mod tests {
         let (count, sm) = fleet_sm(&nodes, Some("demo-amber"), DEMO_NOW).unwrap();
         assert_eq!(count, 72);
         assert!((sm - (60. * 96. + 12. * 48.) / 72.).abs() < 0.001);
+        let mut capacity = vec![];
+        add_telemetry(&mut capacity, &nodes, Some("demo-amber"), DEMO_NOW);
+        assert_eq!(capacity.len(), 1);
+        assert_eq!(capacity[0].slots, None);
+        assert_eq!(capacity[0].sm, Some(sm));
+        assert!(capacity[0].hbm.is_some());
         assert_eq!(fleet_sm(&nodes, None, DEMO_NOW + 125_000), None);
     }
 

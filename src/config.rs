@@ -43,7 +43,7 @@ impl Default for Settings {
             vim_keys: None,
             color_theme: PathBuf::new(),
             theme_background: true,
-            shown_boxes: "cpu gpu0 proc".into(),
+            shown_boxes: "cpu gpu0 capacity queue proc".into(),
             proc_sorting: None,
             proc_reversed: false,
             proc_tree: false,
@@ -187,6 +187,9 @@ impl Settings {
             );
             app.widths.insert(col, width);
         }
+        app.scope = self.cluster.clone();
+        app.capacity = false;
+        app.queue = false;
         app.cpu = false;
         app.sm = false;
         app.table = false;
@@ -195,11 +198,13 @@ impl Settings {
                 "cpu" => app.cpu = true,
                 "sm" | "gpu0" => app.sm = true,
                 "jobs" | "proc" => app.table = true,
+                "capacity" => app.capacity = true,
+                "queue" => app.queue = true,
                 _ => bail!("unknown box {name} in shown_boxes"),
             }
         }
         ensure!(
-            app.cpu || app.sm || app.table,
+            app.cpu || app.sm || app.table || app.capacity || app.queue,
             "shown_boxes must include at least one box"
         );
         Ok(app)
@@ -305,6 +310,7 @@ mod tests {
         cfg.apply_args(&args).unwrap();
         let app = cfg.app().unwrap();
         assert_eq!(cfg.cluster, None);
+        assert!(!app.queue && !app.capacity);
         assert_eq!(cfg.update_ms, 12000);
         assert_eq!(app.update_ms, 12000);
         assert_eq!(app.width(Column::Name), 27);

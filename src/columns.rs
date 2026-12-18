@@ -188,7 +188,7 @@ impl Column {
     }
 }
 
-fn priority(band: &str) -> usize {
+pub fn priority(band: &str) -> usize {
     ["scavenger", "batch", "interactive", "production", "system"]
         .iter()
         .position(|name| name.eq_ignore_ascii_case(band))

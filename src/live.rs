@@ -1,7 +1,11 @@
-//! Only the dashboard's read-only StatsService.Query endpoint. The same
+//! Read-only Finelog queries and controller list calls. The same
 //! validated HTTPS origin scopes the credential helper and the request.
 //! The cluster filter, column choices and search text never reach SQL.
 use crate::data::{self, DeviceSample, Job, Placement, Sample};
+use crate::overview::{
+    self, Overview, Wait,
+    availability::{Peers, PendingJobs},
+};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{
     blocking::Client,
@@ -21,6 +25,10 @@ const QUERY_PATH: &str = "/proxy/system.log-server/finelog.stats.StatsService/Qu
 const INVENTORY: &str = include_str!("sql/jobs.sql");
 const TASKS: &str = include_str!("sql/tasks.sql");
 const NODES: &str = include_str!("sql/nodes.sql");
+const QUEUE: &str = include_str!("sql/queue.sql");
+const PEERS: &str = "/iris.cluster.ControllerService/ListPeers";
+const BACKENDS: &str = "/iris.cluster.ControllerService/ListBackends";
+const PENDING: &str = "/iris.cluster.ControllerService/ListJobs";
 const LOGIN: &str = "Iris login unavailable. Refresh your login or use --demo";
 const MAX_RESPONSE: u64 = 64 * 1024 * 1024;
 
@@ -49,7 +57,7 @@ impl Hub {
             reqwest::Url::parse(&origin)?.domain().is_some(),
             "hub_host must be a DNS hostname"
         );
-        // The hub label is the only substitution in the three SELECTs.
+        // The hub label is the only substitution in the SELECTs.
         // No SQL metacharacters, quotes or escapes can enter the literal.
         ensure!(
             (1..=128).contains(&cluster.len())
@@ -98,41 +106,112 @@ fn credentials(hub: &Hub) -> Result<HeaderMap> {
     Ok(headers)
 }
 
-fn query<T: DeserializeOwned>(
+fn post(
     client: &Client,
     hub: &Hub,
     auth: &HeaderMap,
-    sql: &'static str,
-) -> Result<Vec<T>> {
+    path: &'static str,
+    body: &serde_json::Value,
+) -> Result<Vec<u8>> {
     let response = client
-        .post(format!("{}{QUERY_PATH}", hub.origin))
+        .post(format!("{}{path}", hub.origin))
         .headers(auth.clone())
-        .json(&serde_json::json!({"sql":hub.sql(sql)}))
+        .json(body)
+        .timeout(Duration::from_secs(if path == QUERY_PATH { 32 } else { 8 }))
         .send()?;
     let status = response.status();
     ensure!(
         !status.is_redirection() && !matches!(status.as_u16(), 401 | 403),
         LOGIN
     );
-    ensure!(status.is_success(), "Finelog returned {status}");
+    ensure!(status.is_success(), "Iris returned {status}");
     let mut bytes = vec![];
     response.take(MAX_RESPONSE + 1).read_to_end(&mut bytes)?;
     ensure!(
         bytes.len() as u64 <= MAX_RESPONSE,
-        "Finelog response too large"
+        "Iris response too large"
     );
+    Ok(bytes)
+}
+
+fn query<T: DeserializeOwned>(
+    client: &Client,
+    hub: &Hub,
+    auth: &HeaderMap,
+    sql: &'static str,
+) -> Result<Vec<T>> {
+    let bytes = post(
+        client,
+        hub,
+        auth,
+        QUERY_PATH,
+        &serde_json::json!({"sql":hub.sql(sql)}),
+    )?;
     let rows = data::decode(&bytes)?;
     ensure!(rows.len() <= 50_000, "query exceeded 50,000 rows");
     Ok(rows)
 }
 
+// Keep the extra reads off the fast metrics path. Independent failures
+// leave their own fields unknown without losing the job view.
+struct Summaries {
+    at: Instant,
+    peers: Peers,
+    overview: Overview,
+}
+
+impl Summaries {
+    fn fetch(client: &Client, hub: &Hub, auth: &HeaderMap, scope: Option<&str>) -> Self {
+        let rpc = |path, body| post(client, hub, auth, path, &body).ok();
+        let mut overview = Overview::default();
+        let mut peers = Peers::default();
+        if scope != Some(hub.cluster.as_str()) {
+            if let Some(remote) = rpc(PEERS, serde_json::json!({}))
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            {
+                peers = remote;
+            } else {
+                overview.capacity_incomplete = true;
+            }
+        }
+        if scope.is_none_or(|s| s == hub.cluster) {
+            if let Some(local) = rpc(BACKENDS, serde_json::json!({}))
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            {
+                peers.add_hub(&hub.cluster, local);
+            } else {
+                overview.capacity_incomplete = true;
+            }
+        }
+        if scope.is_none() {
+            overview.handoff = rpc(
+                PENDING,
+                serde_json::json!({"query":{"stateFilter":"pending","limit":500}}),
+            )
+            .and_then(|bytes| serde_json::from_slice::<PendingJobs>(&bytes).ok())
+            .and_then(|jobs| jobs.handoff());
+        }
+        if let Ok(waits) = query::<Wait>(client, hub, auth, QUEUE) {
+            overview.pending = overview::bands(&waits, scope, false);
+            overview.recent = overview::bands(&waits, scope, true);
+        }
+        Self {
+            at: Instant::now(),
+            peers,
+            overview,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Monitor {
     client: Option<Client>,
+    summaries: Option<Summaries>,
     cached: Option<(Instant, Vec<Placement>)>,
 }
 
 pub struct Frame {
+    pub overview: Overview,
     pub jobs: Vec<Job>,
     pub status: String,
 }
@@ -159,6 +238,13 @@ impl Monitor {
             let jobs = query(client, hub, &auth, INVENTORY).context("job inventory")?;
             self.cached = Some((Instant::now(), jobs));
         }
+        if self
+            .summaries
+            .as_ref()
+            .is_none_or(|s| s.at.elapsed() >= Duration::from_secs(60))
+        {
+            self.summaries = Some(Summaries::fetch(client, hub, &auth, cluster));
+        }
         let (at, placements) = self.cached.as_ref().unwrap();
         let usage = query::<Sample>(client, hub, &auth, TASKS).context("task samples")?;
         let devices = query::<DeviceSample>(client, hub, &auth, NODES).context("GPU samples")?;
@@ -184,7 +270,16 @@ impl Monitor {
             cluster.unwrap_or("All clusters"),
             at.elapsed().as_secs()
         );
-        Ok(Frame { jobs, status })
+        let summaries = self.summaries.as_ref().unwrap();
+        let mut overview = summaries.overview.clone();
+        overview.fetched = Some(summaries.at);
+        overview.capacity = summaries.peers.capacity(cluster, now);
+        data::add_telemetry(&mut overview.capacity, &hardware, cluster, now);
+        Ok(Frame {
+            jobs,
+            status,
+            overview,
+        })
     }
 }
 
@@ -265,7 +360,7 @@ mod tests {
     fn hub_is_a_single_https_origin_with_a_safe_sql_label() {
         let hub = Hub::new("Dashboard.Example.org", "test_hub-1").unwrap();
         assert_eq!(hub.origin, "https://dashboard.example.org");
-        for template in [INVENTORY, TASKS, NODES] {
+        for template in [INVENTORY, TASKS, NODES, QUEUE] {
             assert!(hub.sql(template).contains("'test_hub-1'"));
         }
         for invalid in [

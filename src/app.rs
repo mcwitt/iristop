@@ -28,6 +28,14 @@ pub struct App {
     pub cpu: bool,
     pub sm: bool,
     pub table: bool,
+    pub capacity: bool,
+    pub queue: bool,
+    pub recent: bool,
+    pub scope: Option<String>,
+    pub overview: crate::overview::Overview,
+    pub pending: VecDeque<Option<usize>>,
+    pub overview_page: usize,
+    pub overview_pages: usize,
     pub focus: bool,
     pub detail_page: usize,
     pub detail_pages: usize,
@@ -61,6 +69,14 @@ impl App {
             cpu: true,
             sm: true,
             table: true,
+            capacity: true,
+            queue: true,
+            recent: false,
+            scope: None,
+            overview: Default::default(),
+            pending: VecDeque::new(),
+            overview_page: 0,
+            overview_pages: 1,
             focus: false,
             detail_page: 0,
             detail_pages: 1,
@@ -101,6 +117,16 @@ impl App {
 
     pub fn current(&self) -> Option<&Job> {
         self.rows.get(self.selected).map(|r| &self.jobs[r.0])
+    }
+
+    pub fn set_overview(&mut self, overview: crate::overview::Overview) {
+        if overview.fetched.is_none() || self.overview.fetched != overview.fetched {
+            if self.pending.len() >= crate::trace::SAMPLES {
+                self.pending.pop_front();
+            }
+            self.pending.push_back(overview.pending_jobs());
+        }
+        self.overview = overview;
     }
 
     pub fn update(&mut self, mut jobs: Vec<Job>) {
@@ -280,6 +306,17 @@ impl App {
                 Char('1') => self.cpu = !self.cpu,
                 Char('5') => self.sm = !self.sm,
                 Char('4') => self.table = !self.table,
+                Char('7') => self.capacity = !self.capacity,
+                Char('8') => self.queue = !self.queue,
+                Char('w') if self.queue => {
+                    self.recent = !self.recent;
+                    self.overview_page = 0;
+                }
+                Char('.') => self.overview_page = (self.overview_page + 1) % self.overview_pages,
+                Char(',') => {
+                    self.overview_page =
+                        (self.overview_page + self.overview_pages - 1) % self.overview_pages
+                }
                 Char('F') => {
                     self.focus = !self.focus;
                     self.detail_page = 0;

@@ -1,6 +1,6 @@
 # iristop
 
-A read-only terminal monitor for Iris clusters. Each row is an Iris job. The header shows GPU activity across reporting devices, including idle ones. Two color-coded heatmaps follow CPU and GPU activity by job. Rust, Ratatui and Crossterm provide incremental terminal drawing, keyboard input and a test backend for offline snapshots.
+A read-only terminal monitor for Iris clusters. Each row is an Iris job. The header shows GPU activity across reporting devices, including idle ones. Two color-coded heatmaps follow CPU and GPU activity by job. Capacity and Queue show which clusters have room and how long jobs are waiting. Rust, Ratatui and Crossterm provide incremental terminal drawing, keyboard input and a test backend for offline snapshots.
 
 ## Run
 
@@ -20,7 +20,17 @@ hub_cluster = "demo-hub"
 
 `hub_host` is a DNS hostname without a scheme, port or path. `hub_cluster` is the cluster name used for the hub’s own jobs and defaults to `hub`. Keep deployment details in a private configuration. Nix-generated files are readable by other local users. Only load configuration files you trust. Leave credentials out of the file. iristop reads the cached Cloudflare Access token in memory for the configured HTTPS origin and sends it only to that same origin. Redirects are disabled. If your session expires, refresh it with your normal Iris login procedure. Demo mode works without a hub or login.
 
-By default the live view includes all reporting clusters. `--cluster` scopes both the header and the job list. An interactive filter narrows just the list and charts. `--snapshot` renders one 136 × 28 text frame (136 × 42 when focused) with the first page of results. `--demo` is completely offline and uses fictional jobs and simulated history.
+By default the live view includes all reporting clusters. `--cluster` scopes the header, summaries and job list. An interactive filter narrows just the list and heatmaps. `--snapshot` renders one 136 × 28 text frame (136 × 42 when focused) with the first page of results. `--demo` is completely offline and uses fictional jobs, simulated history and an independently simulated queue.
+
+## Read the summaries
+
+**7 Capacity** shows one row per GPU cluster. The meter and **Used** show the fraction of advertised GPUs held by admitted work. **Free** counts GPUs available without preemption. Available cards can be spread across nodes or device types, so a particular job may still have to wait. **SM** and **HBM** measure activity and memory occupancy across reporting nodes, including idle ones. A full cluster can have low SM activity.
+
+**8 Queue** groups jobs with pending tasks by priority band. **GPUs** counts only outstanding requests. For each job, iristop takes the age of its oldest pending task, measured from submission or the previous attempt’s finish on retry. **p50** is the median of those job ages. **Oldest** is the longest. A job with many tasks gets the same weight as a small job. These ages describe work waiting now and do not predict when a new job will start.
+
+Press **w** for **Starts · 1h**. This shows jobs first assigned in the last hour, their requested GPUs, and median and maximum time from job submission to first assignment. It includes jobs that have since finished. The footer tracks the current pending job count over time in both modes. **Handoff** separately counts jobs waiting at the hub for a peer with capacity or for that peer to acknowledge receipt. It appears only in the all-cluster view.
+
+Both panels start visible. Press **7** or **8** to reclaim space for the heatmaps and job list. Narrow terminals stack the panels or reduce them to totals. Use **,** and **.** to page through longer lists. Keys 2, 3 and 6 remain unbound.
 
 ## Try the focused view
 
@@ -44,7 +54,7 @@ This example uses [btop setting names](https://github.com/aristocratos/btop/blob
 cluster = "demo-amber"
 update_ms = 15000
 vim_keys = true
-shown_boxes = "cpu gpu0 proc"
+shown_boxes = "cpu gpu0 capacity queue proc"
 proc_sorting = "gpus"
 proc_reversed = false
 proc_tree = false
@@ -57,7 +67,7 @@ user = 20
 ```
 
 - Omit `cluster` or use an empty string for all clusters. `update_ms` accepts 10,000 to 3,600,000 milliseconds. The CLI flag `--refresh` uses seconds.
-- `shown_boxes` is a space-separated list of panels. Use `cpu` for CPU history, `gpu0` or `sm` for SM history, and `proc` or `jobs` for the table. `focus` limits both heatmaps to the selected job.
+- `shown_boxes` is a space-separated list of panels. Use `cpu` for CPU history, `gpu0` or `sm` for SM history, `capacity` and `queue` for the summaries, and `proc` or `jobs` for the table. `focus` limits both heatmaps to the selected job.
 - `proc_sorting` takes an enabled column key. The fallback is `gpus` when enabled, otherwise the first column. `proc_reversed = true` changes descending order to ascending.
 - `color_theme = "stylix"` searches for `stylix.theme` in the user's `iristop/themes` and `btop/themes` directories, then `/etc/iristop/themes`. A full file path also works. Use `"Default"` for the built-in palette or omit the setting to use the installed theme. Set `theme_background = false` for the terminal background.
 
@@ -77,6 +87,9 @@ With Vim keys enabled, **j / k** move down / up, **h / l** cycle sort columns, a
 | e and Space | Toggle the parent/child job tree and fold or unfold a branch. Sorting applies within each group. |
 | + or =, − | Lengthen or shorten the update interval for this session. |
 | 1, 5, 4 | Toggle CPU history, SM history and the job list independently. |
+| 7, 8 | Toggle cluster capacity and the priority queue independently. |
+| w | Switch the queue between current waits and starts over the last hour. |
+| , and . | Previous and next summary page when rows overflow. |
 | F | Toggle per-task CPU and per-GPU histories for the selected job. |
 | [ and ] | Page through focused graphs. |
 | ? or F1 | Help |
@@ -90,7 +103,7 @@ Filter terms are case-insensitive and separated by spaces. All must match. A pla
 
 ## What the numbers mean
 
-The live client sends three read-only SELECT queries through the Iris dashboard’s Finelog StatsService.Query Connect JSON API and decodes Arrow IPC responses. The validated hub label fills in missing cluster names. All filters and sorting run locally. There are no per-job calls, admin operations, direct spoke connections or workload controls.
+The live client sends four read-only SELECT queries through the Iris dashboard’s Finelog StatsService.Query Connect JSON API, decodes Arrow IPC responses and reads controller summaries from the same hub. The validated hub label fills in missing cluster names. All filters and sorting run locally. There are no per-job calls, admin operations, direct spoke connections or workload controls.
 
 | Default column keys | Source and meaning |
 | --- | --- |
@@ -108,8 +121,10 @@ The header weights each reporting GPU equally. Its GPU coverage can differ from 
 ## Freshness and coverage
 
 - The background thread issues two sequential metrics queries, then waits 15 seconds by default. `--refresh` accepts 10 to 3600 seconds. Each query covers the last 120 seconds. The charts retain the last 180 successful polls in memory, newest on the right. Several polls may see the same forwarded sample.
-- A third query on startup and at most once per 90 seconds caches the inventory. It checks for a root heartbeat in `iris.task_state` within three minutes, then selects the latest job and attempt records from a 37-day window, following the longer lookback in the Iris observability examples. This excludes stale historical rows whose final update never arrived. Jobs or placements older than the window and clusters with delayed forwarding can be missing. Finelog is eventually consistent and the three reads are separate snapshots.
-- The Iris job keys include cluster and submission times. Task samples must match the attempt number and fall after its start. The hub clock determines sample freshness. Each query is capped at 50,000 rows and 64 MiB across the fleet. Exceeding either cap fails the entire refresh, even with a cluster filter, to avoid presenting partial totals. On a failed refresh the UI marks the previous frame stale and retries with exponential backoff.
+- A third query on startup and at most once per 90 seconds caches the inventory. It checks for a root heartbeat in `iris.task_state` within three minutes, then selects the latest job and attempt records from a 37-day window, following the longer lookback in the Iris observability examples. This excludes stale historical rows whose final update never arrived. Jobs or placements older than the window and clusters with delayed forwarding can be missing. Finelog is eventually consistent and the reads are separate snapshots.
+- At startup and at most once per minute, iristop reads `ControllerService.ListPeers` and, when in scope, `ListBackends` for the hub. It sums free and total amounts on reachable GPU backends with availability version 2 or 3 observed within 120 seconds. Missing or inconsistent reports show `—`. The footer marks totals partial when a controller list call fails or a displayed cluster lacks capacity data. SM and HBM reuse the faster metrics queries.
+- On that same schedule, [the queue query](src/sql/queue.sql) joins the latest three-minute heartbeats to local task, attempt and job configuration records within 37 days. It compares pending counts to the cluster rollups and withholds current waits on a mismatch. Only reporting clusters contribute. Recent starts use `started_at` in the job history. For the all-cluster handoff count, one `ListJobs` page of pending jobs is checked for `PEER_STATUS_PENDING_SCHEDULING`. If the page is incomplete (over 500 jobs), the count stays unknown. Summary age measures time since the last fetch. Each sparkline point represents one summary refresh.
+- The Iris job keys include cluster and submission times. Task samples must match the attempt number and fall after its start. The hub clock determines sample freshness. Each query is capped at 50,000 rows and 64 MiB across the fleet. A failed or oversized summary read leaves its fields unavailable. If an inventory or metrics query fails or exceeds a cap, even with a cluster filter, the UI marks the previous frame stale and retries with exponential backoff.
 - The CLI does no writing on the hub. It keeps credentials, history and filter state in memory. Live output can contain job and user names. The output of `--print-config` includes any configured hub and cluster names. Use demo mode for public captures.
 
 ## Themes and Nix

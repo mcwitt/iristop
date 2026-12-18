@@ -3,6 +3,7 @@ mod columns;
 mod config;
 mod data;
 mod live;
+mod overview;
 mod theme;
 mod trace;
 mod ui;
@@ -101,6 +102,7 @@ fn demo_tick(app: &mut App, jobs: &[data::Job], tick: i64) {
         trace::simulate(job, tick);
         job.elapsed = job.elapsed.map(|s| s.saturating_add_signed(tick));
     }
+    app.set_overview(overview::demo(app.scope.as_deref(), tick));
     app.update(jobs);
 }
 
@@ -127,6 +129,7 @@ fn main() -> Result<()> {
     } else if args.snapshot {
         let frame = live::snapshot(&settings.hub()?, settings.cluster.as_deref())?;
         app.status = frame.status;
+        app.set_overview(frame.overview);
         app.update(frame.jobs);
     } else {
         updates = Some(live::start(
@@ -157,6 +160,7 @@ fn main() -> Result<()> {
                         Ok(frame) => {
                             last_success = Some(tick);
                             app.status = frame.status;
+                            app.set_overview(frame.overview);
                             app.update(frame.jobs);
                         }
                         Err(e) => {
@@ -420,6 +424,72 @@ mod tests {
         assert!(snapshot(&mut app, &theme, 96, 12).unwrap().contains(long));
         press(&mut app, End);
         assert!(snapshot(&mut app, &theme, 96, 12).unwrap().contains("busy"));
+    }
+
+    #[test]
+    fn summaries_toggle_page_and_ignore_job_filters() {
+        let mut app = app();
+        let theme = Theme::default();
+        app.demo = true;
+        app.filter = "gpus>9999".into();
+        demo_tick(&mut app, &data::demo().unwrap(), 0);
+        let view = snapshot(&mut app, &theme, 80, 24).unwrap();
+        assert!(
+            view.contains("No matching") && view.contains("7 Capacity") && view.contains("8 Queue")
+        );
+        assert!(
+            view.contains("10 / 104 GPUs") && view.contains("Oldest") && view.contains("Handoff 2")
+        );
+        for key in ['2', '3', '6'] {
+            press(&mut app, Char(key));
+        }
+        assert_eq!(snapshot(&mut app, &theme, 80, 24).unwrap(), view);
+        press(&mut app, Char('w'));
+        let starts = snapshot(&mut app, &theme, 80, 24).unwrap();
+        assert!(starts.contains("8 Starts · 1h") && starts.contains("Max"));
+        press(&mut app, Char('7'));
+        press(&mut app, Char('8'));
+        let hidden = snapshot(&mut app, &theme, 80, 24).unwrap();
+        assert!(!hidden.contains("7 Capacity") && !hidden.contains("8 Starts"));
+        press(&mut app, Char('7'));
+        for i in 0..7 {
+            app.overview.capacity.push(overview::Capacity {
+                cluster: format!("extra-{i}"),
+                ..Default::default()
+            });
+        }
+        let first = snapshot(&mut app, &theme, 80, 24).unwrap();
+        assert!(first.contains("1/2") && first.contains("partial") && !first.contains("extra-6"));
+        press(&mut app, Char('.'));
+        assert!(
+            snapshot(&mut app, &theme, 80, 24)
+                .unwrap()
+                .contains("extra-6")
+        );
+        press(&mut app, Char(','));
+        assert_eq!(app.overview_page, 0);
+    }
+
+    #[test]
+    fn cluster_scope_and_summary_history_survive_resize() {
+        let mut app = app();
+        let theme = Theme::default();
+        app.scope = Some("demo-blue".into());
+        let mut data = overview::demo(app.scope.as_deref(), 0);
+        data.fetched = Some(Instant::now());
+        app.set_overview(data.clone());
+        app.set_overview(data);
+        assert_eq!(app.pending.len(), 1);
+        let view = snapshot(&mut app, &theme, 136, 28).unwrap();
+        assert!(view.contains("4 / 8 GPUs") && !view.contains("Handoff"));
+        for w in [30, 45, 77, 78, 79, 80, 100, 136] {
+            for h in [6, 14, 15, 18, 19, 24, 28, 36] {
+                assert_eq!(
+                    snapshot(&mut app, &theme, w, h).unwrap().lines().count(),
+                    h as usize
+                );
+            }
+        }
     }
 
     #[test]

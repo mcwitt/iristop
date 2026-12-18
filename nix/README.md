@@ -69,7 +69,7 @@ Home Manager writes `$XDG_CONFIG_HOME/iristop/theme.theme`. To use an existing b
       hub_cluster = "demo-hub";
       cluster = "demo-amber";
       update_ms = 15000;
-      shown_boxes = "cpu gpu0 proc";
+      shown_boxes = "cpu gpu0 capacity queue proc";
       vim_keys = true;
       widths.user = 20;
     };

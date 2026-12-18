@@ -1,3 +1,4 @@
+mod overview;
 use crate::{
     app::{App, Mode},
     columns::{ALL, Column},
@@ -436,6 +437,8 @@ fn overlay(f: &mut Frame, app: &App, t: &Theme) {
                     " o or F2     Columns (v toggles Vim keys inside)",
                     " Enter       Job details",
                     " 1 / 5 / 4   Toggle CPU / SM / jobs",
+                    " 7 / 8       Capacity / queue    w Waits or starts",
+                    " , / .       Previous / next summary page",
                     " F           Per-task CPU and per-GPU histories",
                     " [ ]         Previous / next graph page in focus",
                     " ·           No sample         — Value unavailable",
@@ -479,13 +482,15 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
     }
     let count = app.cpu as u16 + app.sm as u16;
     let room = area.height.saturating_sub(if app.table { 7 } else { 3 });
+    let summary = overview::height(app, area, room, count);
+    let room = room.saturating_sub(summary);
     let steps = if app.focus {
         1
     } else {
         app.rows.len().clamp(
             1,
             if app.table {
-                (area.height as usize / 7).clamp(2, 12)
+                (room as usize / 5).clamp(1, 12)
             } else {
                 40
             },
@@ -510,10 +515,11 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
         .max()
         .unwrap_or(1);
     app.detail_page = app.detail_page.min(app.detail_pages - 1);
-    let [top, cpu, sm, body, filter, help] = Layout::vertical([
+    let [top, cpu, sm, summaries, body, filter, help] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(height * app.cpu as u16 + grid[0].rows as u16),
         Constraint::Length(height * app.sm as u16 + grid[1].rows as u16),
+        Constraint::Length(summary),
         Constraint::Min(0),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -542,6 +548,7 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
     if sm.height > 0 {
         heatmap(f, sm, app, t, 1, grid[1])
     }
+    overview::draw(f, summaries, app, t);
     if app.table {
         table(f, body, app, t)
     }
@@ -564,11 +571,11 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
     let hints = if matches!(app.mode, Mode::Filter(_)) {
         " Enter or ↓ apply   Esc cancel   Del clear "
     } else if app.focus {
-        " F overview   ↑/↓ job   [ ] graph pages   1/5/4 boxes   / filter   ? help   q quit "
+        " F overview   ↑/↓ job   [ ] graph pages   1/5/7/8/4 boxes   / filter   ? help   q quit "
     } else if app.vim_keys {
-        " / filter   j/k move   h/l sort   g/G first/last   o columns   H help   q quit   r reverse   F focus   e tree   1/5/4 boxes "
+        " / filter   j/k move   h/l sort   g/G first/last   o columns   H help   q quit   r reverse   F focus   e tree   1/5/7/8/4 boxes "
     } else {
-        " f or / filter   ← → sort   r reverse   o columns   h help   q quit   F focus   e tree   1/5/4 boxes "
+        " f or / filter   ← → sort   r reverse   o columns   h help   q quit   F focus   e tree   1/5/7/8/4 boxes "
     };
     f.render_widget(Line::from(hints).fg(t.color("graph_text")), help);
     overlay(f, app, t)

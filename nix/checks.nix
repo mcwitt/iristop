@@ -9,7 +9,7 @@ let
   package = self.packages.${system}.iristop;
   settings = {
     vim_keys = false;
-    shown_boxes = "proc";
+    shown_boxes = "capacity queue proc";
     columns = [
       "name"
       "user"
@@ -83,6 +83,8 @@ in
     ln -s ${home.xdg.configFile."iristop/iristop.toml".source} "$XDG_CONFIG_HOME/iristop/iristop.toml"
     ${package}/bin/iristop --demo --snapshot > "$out"
     grep -qF DEMO "$out"
+    grep -qF "7 Capacity" "$out"
+    grep -qF "8 Queue" "$out"
     grep -qF demo-amber "$out"
     grep -qF 'ada-lov…' "$out"
     grep -qF 'h help' "$out"
