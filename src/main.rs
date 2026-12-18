@@ -378,27 +378,39 @@ mod tests {
         assert!(parse_width("unknown=12").is_err());
     }
     #[test]
-    fn focus_retains_history_and_pages_all_three_panels() {
+    fn focus_retains_history_and_pages_all_grids() {
         let mut app = app();
         let demo = data::demo().unwrap();
         for tick in -181..=0 {
             demo_tick(&mut app, &demo, tick)
         }
         let job = app.current().unwrap();
-        assert_eq!(job.traces[0].len(), 10);
-        assert_eq!(job.traces[1].len(), 60);
-        assert_eq!(job.traces[2].len(), 60);
-        assert_eq!(job.traces[2][44].history.len(), trace::SAMPLES);
-        assert!(job.traces[2][44].value.unwrap() > 80.);
-        let stalled = &job.traces[1][44];
+        assert_eq!(job.task_traces.len(), 10);
+        assert_eq!(job.gpu_traces.len(), 60);
+        let stalled = &job.gpu_traces[44];
         assert_eq!(stalled.history.len(), trace::SAMPLES);
-        assert_eq!(stalled.value, Some(0.));
+        assert!(stalled.value.hbm.unwrap() > 80.);
+        assert_eq!(stalled.value.sm, Some(0.));
+        assert_eq!(stalled.value.link, [Some(0.), Some(0.)]);
+        assert!(stalled.history.iter().any(|v| v.link[0].unwrap() > 0.));
         assert!(job.sm.unwrap() > 85.);
         press(&mut app, Char('F'));
         let theme = Theme::default();
         let view = snapshot(&mut app, &theme, 136, 68).unwrap();
-        assert_eq!(view.matches("07.2").count(), 2);
-        assert_eq!(view.matches("09.5").count(), 2);
+        assert!(view.contains("NVLink per GPU") && view.contains("↓ RX  ↑ TX"));
+        let mut pages = view.clone();
+        for _ in 1..app.detail_pages {
+            press(&mut app, Char(']'));
+            pages.push_str(&snapshot(&mut app, &theme, 136, 68).unwrap());
+        }
+        assert_eq!(pages.matches("07.2").count(), 3);
+        assert_eq!(pages.matches("09.5").count(), 3);
+        assert!(
+            pages
+                .lines()
+                .any(|line| line.contains("07.2") && line.matches("0B/s").count() == 2)
+        );
+        app.detail_page = 0;
         assert!(view.contains("2 Memory · job hosts") && view.contains("3 Network · job hosts"));
         let compact = snapshot(&mut app, &theme, 80, 24).unwrap();
         assert!(!compact.contains("09.5"));
@@ -412,6 +424,60 @@ mod tests {
                 .unwrap()
                 .contains("07.2")
         );
+    }
+
+    #[test]
+    fn network_grid_works_alone_and_tracks_the_selected_job() {
+        let mut app = app();
+        let theme = Theme::default();
+        for c in ['1', '2', '5', '6', '7', '8', 'F'] {
+            press(&mut app, Char(c));
+        }
+        let view = snapshot(&mut app, &theme, 136, 30).unwrap();
+        assert!(view.contains("NVLink per GPU") && view.contains("00.0"));
+        assert!(app.detail_pages > 1);
+        press(&mut app, Char('['));
+        assert!(
+            snapshot(&mut app, &theme, 136, 30)
+                .unwrap()
+                .contains("09.5")
+        );
+        press(&mut app, Down);
+        let view = snapshot(&mut app, &theme, 136, 30).unwrap();
+        assert!(view.contains("NVLink per GPU") && !view.contains("09.5"));
+        assert_eq!(app.detail_page, 0);
+        for (w, h) in [(30, 11), (36, 18), (92, 16), (120, 20)] {
+            assert_eq!(
+                snapshot(&mut app, &theme, w, h).unwrap().lines().count(),
+                h as usize
+            );
+        }
+        press(&mut app, Char('3'));
+        assert!(
+            !snapshot(&mut app, &theme, 136, 30)
+                .unwrap()
+                .contains("NVLink")
+        );
+    }
+
+    #[test]
+    fn movement_and_help_hints_match_in_both_views() {
+        let mut app = app();
+        for (vim, movement, help) in [(true, "j/k move", "H help"), (false, "↑/↓ move", "h help")]
+        {
+            app.vim_keys = vim;
+            for focus in [false, true] {
+                app.focus = focus;
+                let view = snapshot(&mut app, &Theme::default(), 80, 24).unwrap();
+                let hints = view.lines().last().unwrap();
+                assert!(hints.contains(movement) && hints.contains(help));
+                assert!(hints.contains(if focus { "F overview" } else { "F focus" }));
+                assert_eq!(hints.contains("[ ] pages"), focus);
+                press(&mut app, Char(if vim { 'H' } else { 'h' }));
+                assert_eq!(app.mode, app::Mode::Help);
+                press(&mut app, Esc);
+            }
+        }
     }
 
     #[test]

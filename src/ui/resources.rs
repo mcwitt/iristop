@@ -141,7 +141,17 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         } else {
             ("2 Memory", "mem_box")
         };
-        let scope = if app.focus {
+        let scope = if network
+            && app.focus
+            && let Some(job) = app.current()
+            && job.gpu_traces.is_empty()
+        {
+            if job.gpus == Some(0) {
+                "job hosts · no GPUs"
+            } else {
+                "job hosts · per-GPU data unavailable"
+            }
+        } else if app.focus {
             "job hosts"
         } else if app.scope.is_some() {
             "cluster"
@@ -179,5 +189,83 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         let w = inner.width as usize;
         let lines: Vec<_> = (0..4).map(|k| row(t, w, &history, k, network)).collect();
         f.render_widget(Paragraph::new(lines), inner);
+    }
+}
+
+// Use a single peak over the visible time window on *all* pages. Two
+// directions on different GPUs can then be compared at a glance.
+pub(super) fn nvlink(f: &mut Frame, area: Rect, app: &App, t: &Theme, grid: Grid) {
+    let Some(job) = app.current() else { return };
+    if grid.capacity() == 0 {
+        return;
+    }
+    let devices = &job.gpu_traces;
+    let width = area.width.saturating_sub(2) as usize / grid.cols;
+    let samples = width.saturating_sub(31) / 2;
+    let peak = devices
+        .iter()
+        .flat_map(|d| d.history.iter().rev().take(samples.max(1)))
+        .flat_map(|value| value.link)
+        .flatten()
+        .reduce(f64::max);
+    let page = if devices.len() > grid.capacity() {
+        format!(" · [ ] {}/{}", app.detail_page + 1, app.detail_pages)
+    } else {
+        String::new()
+    };
+    let label = if peak.is_none() {
+        "rates unavailable".to_owned()
+    } else {
+        format!("peak {}", rate(peak))
+    };
+    let title = format!(" NVLink per GPU{page} · ↓ RX  ↑ TX · {label} · node.gpu ");
+    let block = panel(t, title, "net_box");
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    for (i, cell) in grid.cells(app, inner, devices.len()) {
+        let trace = &devices[i];
+        let mut spans = vec![Span::styled(
+            format!(" {:>5}", trace.label),
+            Style::new().fg(t.color("graph_text")),
+        )];
+        for (dir, (arrow, scale)) in [("↓", "download"), ("↑", "upload")].into_iter().enumerate()
+        {
+            spans.push(Span::styled(
+                format!(" {arrow}"),
+                Style::new().fg(t.gradient(scale, 75.)),
+            ));
+            spans.push(Span::raw(
+                " ".repeat(samples.saturating_sub(trace.history.len())),
+            ));
+            spans.extend(
+                trace
+                    .history
+                    .iter()
+                    .skip(trace.history.len().saturating_sub(samples))
+                    .map(|v| {
+                        spark(
+                            t,
+                            scale,
+                            v.link[dir].map(|n| 100. * n / peak.unwrap_or(1.).max(1.)),
+                        )
+                        .bg(t.color("meter_bg"))
+                    }),
+            );
+            let value = rate(trace.value.link[dir]);
+            let digits = if width < 31 { 9 } else { 10 };
+            spans.push(Span::styled(
+                format!("{value:>digits$}"),
+                Style::new().fg(t.color("hi_fg")),
+            ));
+        }
+        let mut line = Line::from(spans);
+        if cell.right() < inner.right() {
+            line.spans.push(Span::raw(
+                " ".repeat((cell.width as usize).saturating_sub(line.width() + 1)),
+            ));
+            line.spans
+                .push(Span::styled("│", Style::new().fg(t.color("div_line"))));
+        }
+        f.render_widget(line, cell);
     }
 }

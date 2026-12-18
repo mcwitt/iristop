@@ -1,4 +1,4 @@
-use crate::trace::Trace;
+use crate::trace::{Gpu, Trace};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::Cursor,
@@ -47,7 +47,8 @@ pub struct Update {
 
 #[derive(Clone, Debug, Default)]
 pub struct Job {
-    pub traces: [Vec<Trace>; 3],
+    pub task_traces: Vec<Trace<Option<f64>>>,
+    pub gpu_traces: Vec<Trace<Gpu>>,
     pub hosts: Vec<String>,
     pub id: String,
     pub name: String,
@@ -368,7 +369,7 @@ pub fn assemble(
                 if let (Some(index), Some(attempt)) = (task_index(r), r.attempt_id) {
                     let cpu =
                         sample(r).and_then(|s| percent(s.cpu_millicores?, p.res_cpu_millicores));
-                    job.traces[0].push(Trace::new(
+                    job.task_traces.push(Trace::new(
                         format!("cpu:{index}:{attempt}"),
                         format!("{index:02}"),
                         cpu,
@@ -419,15 +420,15 @@ pub fn assemble(
                             if let Some(index) =
                                 gpu.gpu_index.as_deref().and_then(|s| s.parse::<u32>().ok())
                             {
-                                job.traces[1].push(Trace::new(
+                                job.gpu_traces.push(Trace::new(
                                     format!("gpu:{}:{start}", gpu.device),
                                     format!("{ordinal:02}.{index}"),
-                                    gpu.sm,
-                                ));
-                                job.traces[2].push(Trace::new(
-                                    format!("hbm:{}:{start}", gpu.device),
-                                    format!("{ordinal:02}.{index}"),
-                                    gpu.used.and_then(|u| percent(u, gpu.capacity)),
+                                    Gpu {
+                                        sm: gpu.sm,
+                                        hbm: gpu.used.and_then(|u| percent(u, gpu.capacity)),
+                                        link: [gpu.link_rx, gpu.link_tx]
+                                            .map(|rate| rate.filter(|v| v.is_finite() && *v >= 0.)),
+                                    },
                                 ));
                             }
                         }
@@ -464,8 +465,15 @@ pub fn demo() -> Result<Vec<Job>> {
             for node in 0..nodes {
                 for gpu in 0..gpus / nodes {
                     let label = format!("{node:02}.{gpu}");
-                    j.traces[1].push(Trace::new(format!("demo:{label}"), label.clone(), Some(sm)));
-                    j.traces[2].push(Trace::new(format!("hbm:{label}"), label, j.hbm));
+                    j.gpu_traces.push(Trace::new(
+                        format!("demo:{label}"),
+                        label,
+                        Gpu {
+                            sm: Some(sm),
+                            hbm: j.hbm,
+                            ..Default::default()
+                        },
+                    ));
                 }
             }
         }
@@ -496,8 +504,8 @@ mod tests {
                 server_ms: Some(DEMO_NOW),
                 sampled: DEMO_NOW,
                 busy: Some(95.),
-                link_rx: Some(1.),
-                link_tx: Some(2.),
+                link_rx: Some(i as f64),
+                link_tx: (i != 1).then_some(10. + i as f64),
                 sm: Some(if i == 2 { 0. } else { 80. }),
                 copy: None,
                 used: Some(2.),
@@ -509,14 +517,15 @@ mod tests {
         assert_eq!(job.sm, Some(60.));
         assert_eq!(job.busy, Some(95.));
         assert_eq!(job.hbm, Some(25.));
-        assert_eq!(job.traces[2][2].label, "00.2");
-        assert_eq!(job.traces[2][2].value, Some(25.));
-        assert_eq!(job.traces[1][2].label, "00.2");
-        assert_eq!(job.traces[1][2].value, Some(0.));
+        assert_eq!(job.gpu_traces[2].value.hbm, Some(25.));
+        assert_eq!(job.gpu_traces[2].label, "00.2");
+        assert_eq!(job.gpu_traces[2].value.sm, Some(0.));
+        assert_eq!(job.gpu_traces[2].value.link, [Some(2.), Some(12.)]);
+        assert_eq!(job.gpu_traces[1].value.link, [Some(1.), None]);
+        assert_eq!(job.gpu_traces[0].value.link, [Some(0.), Some(10.)]);
         placements[0].accelerators_per_task = Some(2);
         let shared = assemble(&placements, &samples, &nodes, DEMO_NOW).remove(0);
-        assert!(shared.traces[1].is_empty());
-        assert!(shared.traces[2].is_empty());
+        assert!(shared.gpu_traces.is_empty());
     }
 
     #[test]

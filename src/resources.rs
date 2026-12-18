@@ -182,8 +182,12 @@ pub fn demo(jobs: &[Job], tick: i64) -> Frame {
                     used: total * p / 100.,
                     total,
                 };
-                host.rates[2] = Some((32. + 18. * x.cos()) * gib);
-                host.rates[3] = Some((28. + 14. * (x + 0.3).cos()) * gib);
+                let per_node = j.gpu_traces.len() / j.hosts.len();
+                let devices = &j.gpu_traces[n * per_node..(n + 1) * per_node];
+                for direction in 0..2 {
+                    host.rates[2 + direction] =
+                        devices.iter().map(|d| d.value.link[direction]).sum();
+                }
             }
         }
     }

@@ -6,16 +6,24 @@ use std::collections::{HashMap, VecDeque};
 pub const SAMPLES: usize = 180;
 const MAX_GPU_GAP: usize = 8;
 
-#[derive(Clone, Debug)]
-pub struct Trace {
-    pub id: String,
-    pub label: String,
-    pub value: Option<f64>,
-    pub history: VecDeque<Option<f64>>,
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Gpu {
+    pub sm: Option<f64>,
+    pub hbm: Option<f64>,
+    // NVLink bytes per second in receive, transmit order.
+    pub link: [Option<f64>; 2],
 }
 
-impl Trace {
-    pub fn new(id: String, label: String, value: Option<f64>) -> Self {
+#[derive(Clone, Debug)]
+pub struct Trace<T> {
+    pub id: String,
+    pub label: String,
+    pub value: T,
+    pub history: VecDeque<T>,
+}
+
+impl<T> Trace<T> {
+    pub fn new(id: String, label: String, value: T) -> Self {
         Self {
             id,
             label,
@@ -25,95 +33,113 @@ impl Trace {
     }
 }
 
-pub fn advance(previous: &mut [Job], jobs: &mut [Job]) {
-    let mut old: HashMap<_, _> = previous
+fn append<T: Copy>(previous: &mut [Trace<T>], current: &mut [Trace<T>]) {
+    let mut prior: HashMap<_, _> = previous
         .iter_mut()
-        .map(|j| (j.key(), &mut j.traces))
+        .map(|item| (item.id.as_str(), std::mem::take(&mut item.history)))
         .collect();
+    for item in current {
+        let mut samples = prior.remove(item.id.as_str()).unwrap_or_default();
+        if samples.len() >= SAMPLES {
+            samples.pop_front();
+        }
+        samples.push_back(item.value);
+        item.history = samples;
+    }
+}
+
+pub fn advance(previous: &mut [Job], jobs: &mut [Job]) {
+    let mut old: HashMap<_, _> = previous.iter_mut().map(|j| (j.key(), j)).collect();
     for job in jobs {
-        let mut prior = HashMap::new();
-        if let Some(series) = old.remove(&job.key()) {
-            // A missing task or device can invalidate attribution for a whole
-            // poll. Keep gaps visible until the same UUID and attempt return.
-            for (current, previous) in job.traces.iter_mut().zip(series.iter()).skip(1) {
-                if current.is_empty()
-                    && job.gpus == Some(previous.len() as u64)
-                    && previous.iter().any(|t| {
-                        t.history
-                            .iter()
-                            .rev()
-                            .take(MAX_GPU_GAP)
-                            .any(Option::is_some)
-                    })
-                {
-                    *current = previous
-                        .iter()
-                        .map(|t| Trace::new(t.id.clone(), t.label.clone(), None))
-                        .collect();
-                }
-            }
-            for item in series.iter_mut().flatten() {
-                prior.insert(item.id.as_str(), std::mem::take(&mut item.history));
-            }
+        let (tasks, gpus) = match old.remove(&job.key()) {
+            Some(prev) => (
+                prev.task_traces.as_mut_slice(),
+                prev.gpu_traces.as_mut_slice(),
+            ),
+            None => (&mut [][..], &mut [][..]),
+        };
+        // Preserve labels through brief gaps in whole-node attribution.
+        if job.gpu_traces.is_empty()
+            && job.gpus == Some(gpus.len() as u64)
+            && gpus.iter().any(|t| {
+                t.history
+                    .iter()
+                    .rev()
+                    .take(MAX_GPU_GAP)
+                    .any(|v| *v != Gpu::default())
+            })
+        {
+            job.gpu_traces = gpus
+                .iter()
+                .map(|t| Trace::new(t.id.clone(), t.label.clone(), Gpu::default()))
+                .collect();
         }
-        for item in job.traces.iter_mut().flatten() {
-            let mut samples = prior.remove(item.id.as_str()).unwrap_or_default();
-            if samples.len() >= SAMPLES {
-                samples.pop_front();
-            }
-            samples.push_back(item.value);
-            item.history = samples;
-        }
+        append(tasks, &mut job.task_traces);
+        append(gpus, &mut job.gpu_traces);
     }
 }
 
 // Offline only. A periodic slowdown on node 07 contrasts with its peers.
 // Compute the table and summary graphs from the same samples as the grid.
 pub fn simulate(job: &mut Job, tick: i64) {
-    for (metric, traces) in job.traces.iter_mut().enumerate() {
-        if traces.is_empty() {
-            continue;
-        }
-        let mut total = 0.;
-        for (index, trace) in traces.iter_mut().enumerate() {
-            let Some(base) = trace.value else { continue };
-            let t = tick as f64;
-            let phase = index as f64 * 1.79;
-            let ripple = (t * 0.39 + phase).sin() * 5. + (t * 1.65 + phase * 3.).sin() * 4.;
-            let cycle = (tick + 11).rem_euclid(32);
-            let utilization = if metric == 0 {
-                if job.name == "pretrain" && index == 7 && cycle < 15 {
-                    98. + ripple * 0.25
-                } else {
-                    base - 12. + 18. * (t * 0.16 + phase).sin() + 2. * ripple
-                }
-            } else if metric == 2 {
-                base + 2. * (t * 0.08 + phase).cos() + ripple * 0.12
-            } else if job.name == "pretrain" && trace.label == "07.2" && cycle < 15 {
+    let t = tick as f64;
+    let phase = |index: usize| index as f64 * 1.79;
+    let ripple = |p: f64| (t * 0.39 + p).sin() * 5. + (t * 1.65 + p * 3.).sin() * 4.;
+    let stall = job.name == "pretrain" && (tick + 11).rem_euclid(32) < 15;
+    for (index, trace) in job.task_traces.iter_mut().enumerate() {
+        let p = phase(index);
+        trace.value = trace.value.map(|base| {
+            if stall && index == 7 {
+                98. + ripple(p) * 0.25
+            } else {
+                base - 12. + 18. * (t * 0.16 + p).sin() + 2. * ripple(p)
+            }
+            .clamp(0., 100.)
+        });
+    }
+    for (index, trace) in job.gpu_traces.iter_mut().enumerate() {
+        let p = phase(index);
+        let paused = stall && trace.label == "07.2";
+        let sync = if (tick + 9).rem_euclid(21) < 3 {
+            30.
+        } else {
+            0.
+        };
+        let v = &mut trace.value;
+        v.sm = v.sm.map(|base| {
+            if paused {
                 0.
             } else {
-                let sync = if (tick + 9).rem_euclid(21) < 3 {
-                    30.
-                } else {
-                    0.
-                };
-                base - 3. + ripple - sync + (t * 0.22 + phase).cos() * 5.
-            };
-            let value = utilization.clamp(0., 100.);
-            trace.value = Some(value);
-            total += value;
-        }
-        let mean = traces
+                (base - 3. + ripple(p) - sync + (t * 0.22 + p).cos() * 5.).clamp(0., 100.)
+            }
+        });
+        v.hbm = v
+            .hbm
+            .map(|base| (base + 2. * (t * 0.08 + p).cos() + ripple(p) * 0.12).clamp(0., 100.));
+        let scale = if paused { 0. } else { 1073741824. };
+        v.link = [
+            Some((5. + 3. * (t * 0.2 + p).cos()) * scale),
+            Some((4. + 2. * (t * 0.23 + p).sin()) * scale),
+        ];
+    }
+    if !job.task_traces.is_empty() {
+        job.cpu = job
+            .task_traces
             .iter()
-            .all(|t| t.value.is_some())
-            .then(|| total / traces.len() as f64);
-        if metric == 0 {
-            job.cpu = mean
-        } else if metric == 1 {
-            job.sm = mean
-        } else {
-            job.hbm = mean
-        }
+            .map(|t| t.value)
+            .sum::<Option<f64>>()
+            .map(|s| s / job.task_traces.len() as f64);
+    }
+    if !job.gpu_traces.is_empty() {
+        let mean = |field: fn(Gpu) -> Option<f64>| {
+            job.gpu_traces
+                .iter()
+                .map(|t| field(t.value))
+                .sum::<Option<f64>>()
+                .map(|s| s / job.gpu_traces.len() as f64)
+        };
+        job.sm = mean(|v| v.sm);
+        job.hbm = mean(|v| v.hbm);
     }
 }
 
@@ -123,27 +149,37 @@ mod tests {
 
     #[test]
     fn gpu_history_keeps_bounded_gaps_and_never_crosses_allocations() {
+        let sample = Gpu {
+            sm: Some(32.),
+            hbm: Some(80.),
+            link: [Some(42.), None],
+        };
         let poll = |prev: &mut [Job], id: Option<&str>| {
             let mut jobs = [Job {
                 gpus: Some(1),
                 ..Default::default()
             }];
             if let Some(id) = id {
-                jobs[0].traces[1].push(Trace::new(id.into(), "00.1".into(), Some(32.)));
+                jobs[0]
+                    .gpu_traces
+                    .push(Trace::new(id.into(), "00.1".into(), sample));
             }
             advance(prev, &mut jobs);
             jobs
         };
         let mut jobs = poll(&mut [], Some("gpu:uuid:1"));
         jobs = poll(&mut jobs, None);
-        assert_eq!(jobs[0].traces[1][0].value, None);
+        assert_eq!(jobs[0].gpu_traces[0].value, Gpu::default());
         jobs = poll(&mut jobs, Some("gpu:uuid:1"));
-        assert_eq!(jobs[0].traces[1][0].history, [Some(32.), None, Some(32.)]);
+        assert_eq!(
+            jobs[0].gpu_traces[0].history,
+            [sample, Gpu::default(), sample]
+        );
         jobs = poll(&mut jobs, Some("gpu:uuid:2"));
-        assert_eq!(jobs[0].traces[1][0].history.len(), 1);
+        assert_eq!(jobs[0].gpu_traces[0].history.len(), 1);
         for _ in 0..=MAX_GPU_GAP {
             jobs = poll(&mut jobs, None);
         }
-        assert!(jobs[0].traces[1].is_empty());
+        assert!(jobs[0].gpu_traces.is_empty());
     }
 }

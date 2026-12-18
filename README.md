@@ -40,7 +40,9 @@ Both panels start visible. Press **7** or **8** to reclaim space for the heatmap
 
 **2 Memory** shows used and total bytes alongside a percentage. **Tasks** compares task RAM usage to RAM requests across running jobs with complete readings. **RAM** and **Disk** show physical RAM and local disk occupancy. **HBM** shows framebuffer occupancy on reporting GPUs. Totals sum bytes before computing percentages. A missing or zero capacity gives a gap.
 
-**3 Network** separates physical network interfaces (**NIC**) from GPU interconnect traffic (**NVLink**). Down arrows show receive rates and up arrows show transmit rates, in bytes per second. Each history scales to its own visible peak. A missing rate shows `—`. An idle link with valid samples shows `0B/s`.
+**3 Network** separates physical network interfaces (**NIC**) from GPU interconnect traffic (**NVLink**). Down arrows show receive rates and up arrows show transmit rates, in bytes per second. Each summary row scales to its own visible peak. A missing rate shows `—`. An idle link with valid samples shows `0B/s`.
+
+For **per-GPU NVLink**, select a GPU job, enable Network with **3** if hidden, and press **F**. The grid shows each GPU’s total receive (↓) and transmit (↑) rates across its NVLinks. Both directions and all pages share a scale based on the highest rate in the displayed time window. Use **[** and **]** to page through GPUs. The labels match SM and HBM. The grid uses the same exclusive placement checks, so shared hosts can have totals without individual GPU rows.
 
 Both panels use the current cluster scope. Press **F** to see the selected job’s tasks and the hosts running them. Each physical host contributes once, including any other work on the same host. Panel **6 HBM** uses the stricter per-job GPU attribution rules described below.
 
@@ -50,7 +52,7 @@ The [node query](src/sql/nodes.sql) reads RAM and disk gauges and the latest two
 
 Run `iristop --demo --focus`. The simulated pretrain job has 10 tasks and 60 fictional GPUs. Watch CPU task `07` spike when GPU `07.2` goes idle for 15 seconds every 32 seconds. The summary strip above each grid shows how much the job average conceals. Press `F` to return to the overview. Move between jobs with ↑ / ↓ and use `[` / `]` to page through larger grids.
 
-Each CPU graph shows one running task’s usage relative to its request. Each SM graph shows the average fraction of active streaming multiprocessors on one GPU. Each HBM graph shows the fraction of that GPU’s framebuffer in use. Labels use a job-local node number ordered by the first running task on each node, then the DCGM GPU index. The histories follow task attempts and GPU UUIDs while you browse other jobs. Missing or ambiguous placement leaves a gap. If the GPU count is unchanged, the grid retains its last labels for up to eight missed polls, with no current reading. Live history starts at launch. Focusing never sends extra requests.
+Each CPU graph shows one running task’s usage relative to its request. Each SM graph shows the average fraction of active streaming multiprocessors on one GPU. Each HBM graph shows the fraction of that GPU’s framebuffer in use. Labels use a job-local node number ordered by the first running task on each node, then the DCGM GPU index. SM, HBM and NVLink share a single sample per GPU per poll. The histories follow task attempts and GPU UUIDs while you browse other jobs. Missing or ambiguous placement leaves a gap. If the GPU count is unchanged, the grid retains its last labels for up to eight missed polls, with no current reading. Live history starts at launch. Focusing never sends extra requests.
 
 ## Configuration
 
@@ -106,7 +108,7 @@ With Vim keys enabled, **j / k** move down / up, **h / l** cycle sort columns, a
 | 7, 8 | Toggle cluster capacity and the priority queue independently. |
 | w | Switch the queue between current waits and starts over the last hour. |
 | , and . | Previous and next summary page when rows overflow. |
-| F | Toggle focused task, GPU and host histories for the selected job. |
+| F | Toggle focused task, GPU and host histories, including per-GPU NVLink when panel 3 is visible. |
 | [ and ] | Page through focused graphs. |
 | ? or F1 | Help |
 | q or Ctrl+C | Quit from the list. Ctrl+C works in any mode. |
