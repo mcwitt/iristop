@@ -1,11 +1,12 @@
 //! Read-only Finelog queries and controller list calls. The same
 //! validated HTTPS origin scopes the credential helper and the request.
 //! The cluster filter, column choices and search text never reach SQL.
-use crate::data::{self, DeviceSample, Job, Placement, Sample};
+use crate::data::{self, Job, Placement, Sample};
 use crate::overview::{
     self, Overview, Wait,
     availability::{Peers, PendingJobs},
 };
+use crate::resources::{self, Telemetry};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{
     blocking::Client,
@@ -212,6 +213,7 @@ struct Monitor {
 
 pub struct Frame {
     pub overview: Overview,
+    pub resources: resources::Frame,
     pub jobs: Vec<Job>,
     pub status: String,
 }
@@ -247,18 +249,26 @@ impl Monitor {
         }
         let (at, placements) = self.cached.as_ref().unwrap();
         let usage = query::<Sample>(client, hub, &auth, TASKS).context("task samples")?;
-        let devices = query::<DeviceSample>(client, hub, &auth, NODES).context("GPU samples")?;
+        let devices = query::<Telemetry>(client, hub, &auth, NODES).context("node samples")?;
         // Compare Finelog timestamps on the hub's clock. Local time only
         // affects elapsed times if neither metrics query returned any rows.
         let now = match devices
             .first()
-            .and_then(|d| d.server_ms)
+            .and_then(Telemetry::time)
             .or_else(|| usage.first().and_then(|s| s.server_ms))
         {
             Some(ms) => ms,
             None => SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64,
         };
-        let hardware = data::group_devices(devices);
+        let mut hosts = vec![];
+        let mut gpus = vec![];
+        for row in devices {
+            match row {
+                Telemetry::Gpu(gpu) => gpus.push(gpu),
+                Telemetry::Host(host) => hosts.push(host),
+            }
+        }
+        let hardware = data::group_devices(gpus);
         let mut jobs = data::assemble(placements, &usage, &hardware, now);
         jobs.retain(|j| cluster.is_none_or(|s| s == j.cluster));
         let devices: u64 = jobs.iter().filter_map(|j| j.gpus).sum();
@@ -276,6 +286,7 @@ impl Monitor {
         overview.capacity = summaries.peers.capacity(cluster, now);
         data::add_telemetry(&mut overview.capacity, &hardware, cluster, now);
         Ok(Frame {
+            resources: resources::assemble(&jobs, cluster, hosts, &hardware),
             jobs,
             status,
             overview,

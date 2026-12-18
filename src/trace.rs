@@ -35,20 +35,22 @@ pub fn advance(previous: &mut [Job], jobs: &mut [Job]) {
         if let Some(series) = old.remove(&job.key()) {
             // A missing task or device can invalidate attribution for a whole
             // poll. Keep gaps visible until the same UUID and attempt return.
-            if job.traces[1].is_empty()
-                && job.gpus == Some(series[1].len() as u64)
-                && series[1].iter().any(|t| {
-                    t.history
+            for (current, previous) in job.traces.iter_mut().zip(series.iter()).skip(1) {
+                if current.is_empty()
+                    && job.gpus == Some(previous.len() as u64)
+                    && previous.iter().any(|t| {
+                        t.history
+                            .iter()
+                            .rev()
+                            .take(MAX_GPU_GAP)
+                            .any(Option::is_some)
+                    })
+                {
+                    *current = previous
                         .iter()
-                        .rev()
-                        .take(MAX_GPU_GAP)
-                        .any(Option::is_some)
-                })
-            {
-                job.traces[1] = series[1]
-                    .iter()
-                    .map(|t| Trace::new(t.id.clone(), t.label.clone(), None))
-                    .collect();
+                        .map(|t| Trace::new(t.id.clone(), t.label.clone(), None))
+                        .collect();
+                }
             }
             for item in series.iter_mut().flatten() {
                 prior.insert(item.id.as_str(), std::mem::take(&mut item.history));
@@ -85,6 +87,8 @@ pub fn simulate(job: &mut Job, tick: i64) {
                 } else {
                     base - 12. + 18. * (t * 0.16 + phase).sin() + 2. * ripple
                 }
+            } else if metric == 2 {
+                base + 2. * (t * 0.08 + phase).cos() + ripple * 0.12
             } else if job.name == "pretrain" && trace.label == "07.2" && cycle < 15 {
                 0.
             } else {
@@ -105,8 +109,10 @@ pub fn simulate(job: &mut Job, tick: i64) {
             .then(|| total / traces.len() as f64);
         if metric == 0 {
             job.cpu = mean
-        } else {
+        } else if metric == 1 {
             job.sm = mean
+        } else {
+            job.hbm = mean
         }
     }
 }

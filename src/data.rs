@@ -41,7 +41,8 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<Vec<T>> {
 
 #[derive(Clone, Debug, Default)]
 pub struct Job {
-    pub traces: [Vec<Trace>; 2],
+    pub traces: [Vec<Trace>; 3],
+    pub hosts: Vec<String>,
     pub id: String,
     pub name: String,
     pub user: String,
@@ -122,12 +123,14 @@ pub struct DeviceSample {
     cluster: String,
     node: String,
     device: String,
+    link_rx: Option<f64>,
+    link_tx: Option<f64>,
     gpu_index: Option<String>,
     sampled: i64,
     sm: Option<f64>,
     busy: Option<f64>,
-    used: Option<f64>,
-    capacity: Option<f64>,
+    pub used: Option<f64>,
+    pub capacity: Option<f64>,
     copy: Option<f64>,
 }
 
@@ -135,14 +138,16 @@ pub struct DeviceSample {
 pub struct Node {
     #[serde(skip)]
     readings: Vec<DeviceSample>,
-    cluster: String,
-    node: String,
+    pub cluster: String,
+    pub node: String,
+    pub link_rx: Option<f64>,
+    pub link_tx: Option<f64>,
     devices: u64,
     sampled: i64,
     sm: Option<f64>,
     busy: Option<f64>,
-    used: Option<f64>,
-    capacity: Option<f64>,
+    pub used: Option<f64>,
+    pub capacity: Option<f64>,
     copy: Option<f64>,
 }
 
@@ -169,6 +174,8 @@ pub fn group_devices(rows: Vec<DeviceSample>) -> Vec<Node> {
                 node,
                 devices,
                 sampled: readings.iter().map(|d| d.sampled).min().unwrap(),
+                link_rx: total(|d| d.link_rx),
+                link_tx: total(|d| d.link_tx),
                 sm: total(|d| d.sm).map(|v| v / devices as f64),
                 busy: total(|d| d.busy).map(|v| v / devices as f64),
                 copy: total(|d| d.copy).map(|v| v / devices as f64),
@@ -339,6 +346,11 @@ pub fn assemble(
                 tasks: p.num_tasks,
                 running,
                 nodes: has_nodes.then_some(machines.len() as u64),
+                hosts: if has_nodes {
+                    machines.iter().map(|&n| n.to_owned()).collect()
+                } else {
+                    vec![]
+                },
                 gpus: p
                     .accelerators_per_task
                     .map(|n| if is_gpu { n * running } else { 0 }),
@@ -406,6 +418,11 @@ pub fn assemble(
                                     format!("{ordinal:02}.{index}"),
                                     gpu.sm,
                                 ));
+                                job.traces[2].push(Trace::new(
+                                    format!("hbm:{}:{start}", gpu.device),
+                                    format!("{ordinal:02}.{index}"),
+                                    gpu.used.and_then(|u| percent(u, gpu.capacity)),
+                                ));
                             }
                         }
                     }
@@ -441,7 +458,8 @@ pub fn demo() -> Result<Vec<Job>> {
             for node in 0..nodes {
                 for gpu in 0..gpus / nodes {
                     let label = format!("{node:02}.{gpu}");
-                    j.traces[1].push(Trace::new(format!("demo:{label}"), label, Some(sm)));
+                    j.traces[1].push(Trace::new(format!("demo:{label}"), label.clone(), Some(sm)));
+                    j.traces[2].push(Trace::new(format!("hbm:{label}"), label, j.hbm));
                 }
             }
         }
@@ -472,6 +490,8 @@ mod tests {
                 server_ms: Some(DEMO_NOW),
                 sampled: DEMO_NOW,
                 busy: Some(95.),
+                link_rx: Some(1.),
+                link_tx: Some(2.),
                 sm: Some(if i == 2 { 0. } else { 80. }),
                 copy: None,
                 used: Some(2.),
@@ -483,11 +503,14 @@ mod tests {
         assert_eq!(job.sm, Some(60.));
         assert_eq!(job.busy, Some(95.));
         assert_eq!(job.hbm, Some(25.));
+        assert_eq!(job.traces[2][2].label, "00.2");
+        assert_eq!(job.traces[2][2].value, Some(25.));
         assert_eq!(job.traces[1][2].label, "00.2");
         assert_eq!(job.traces[1][2].value, Some(0.));
         placements[0].accelerators_per_task = Some(2);
         let shared = assemble(&placements, &samples, &nodes, DEMO_NOW).remove(0);
         assert!(shared.traces[1].is_empty());
+        assert!(shared.traces[2].is_empty());
     }
 
     #[test]

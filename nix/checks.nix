@@ -9,7 +9,7 @@ let
   package = self.packages.${system}.iristop;
   settings = {
     vim_keys = false;
-    shown_boxes = "capacity queue proc";
+    shown_boxes = "mem net gpu1 capacity queue proc";
     columns = [
       "name"
       "user"
@@ -83,6 +83,9 @@ in
     ln -s ${home.xdg.configFile."iristop/iristop.toml".source} "$XDG_CONFIG_HOME/iristop/iristop.toml"
     ${package}/bin/iristop --demo --snapshot > "$out"
     grep -qF DEMO "$out"
+    grep -qF "2 Memory" "$out"
+    grep -qF "3 Network" "$out"
+    grep -qF "6 HBM" "$out"
     grep -qF "7 Capacity" "$out"
     grep -qF "8 Queue" "$out"
     grep -qF demo-amber "$out"

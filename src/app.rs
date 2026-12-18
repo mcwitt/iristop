@@ -27,6 +27,10 @@ pub struct App {
     pub vim_keys: bool,
     pub cpu: bool,
     pub sm: bool,
+    pub hbm: bool,
+    pub mem: bool,
+    pub net: bool,
+    pub resources: VecDeque<crate::resources::Frame>,
     pub table: bool,
     pub capacity: bool,
     pub queue: bool,
@@ -41,7 +45,7 @@ pub struct App {
     pub detail_pages: usize,
     pub tree: bool,
     pub folded: HashSet<Key>,
-    pub history: VecDeque<HashMap<Key, [Option<f64>; 2]>>,
+    pub history: VecDeque<HashMap<Key, [Option<f64>; 3]>>,
     pub page: usize,
     pub status: String,
     pub update_ms: u64,
@@ -68,6 +72,10 @@ impl App {
             vim_keys: true,
             cpu: true,
             sm: true,
+            hbm: true,
+            mem: true,
+            net: true,
+            resources: VecDeque::new(),
             table: true,
             capacity: true,
             queue: true,
@@ -119,6 +127,13 @@ impl App {
         self.rows.get(self.selected).map(|r| &self.jobs[r.0])
     }
 
+    pub fn record_resources(&mut self, frame: crate::resources::Frame) {
+        if self.resources.len() >= crate::trace::SAMPLES {
+            self.resources.pop_front();
+        }
+        self.resources.push_back(frame);
+    }
+
     pub fn set_overview(&mut self, overview: crate::overview::Overview) {
         if overview.fetched.is_none() || self.overview.fetched != overview.fetched {
             if self.pending.len() >= crate::trace::SAMPLES {
@@ -135,8 +150,11 @@ impl App {
         if self.history.len() >= crate::trace::SAMPLES {
             self.history.pop_front();
         }
-        self.history
-            .push_back(jobs.iter().map(|j| (j.key(), [j.cpu, j.sm])).collect());
+        self.history.push_back(
+            jobs.iter()
+                .map(|j| (j.key(), [j.cpu, j.sm, j.hbm]))
+                .collect(),
+        );
         self.jobs = jobs;
         self.refresh(key);
     }
@@ -304,6 +322,9 @@ impl App {
                     self.sort = self.columns[(i + if code == Left { n - 1 } else { 1 }) % n];
                 }
                 Char('1') => self.cpu = !self.cpu,
+                Char('2') => self.mem = !self.mem,
+                Char('3') => self.net = !self.net,
+                Char('6') => self.hbm = !self.hbm,
                 Char('5') => self.sm = !self.sm,
                 Char('4') => self.table = !self.table,
                 Char('7') => self.capacity = !self.capacity,

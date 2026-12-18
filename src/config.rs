@@ -43,7 +43,7 @@ impl Default for Settings {
             vim_keys: None,
             color_theme: PathBuf::new(),
             theme_background: true,
-            shown_boxes: "cpu gpu0 capacity queue proc".into(),
+            shown_boxes: "cpu gpu0 gpu1 mem net capacity queue proc".into(),
             proc_sorting: None,
             proc_reversed: false,
             proc_tree: false,
@@ -192,10 +192,16 @@ impl Settings {
         app.queue = false;
         app.cpu = false;
         app.sm = false;
+        app.hbm = false;
+        app.mem = false;
+        app.net = false;
         app.table = false;
         for name in self.shown_boxes.split_whitespace() {
             match name {
                 "cpu" => app.cpu = true,
+                "gpu1" | "hbm" => app.hbm = true,
+                "mem" => app.mem = true,
+                "net" => app.net = true,
                 "sm" | "gpu0" => app.sm = true,
                 "jobs" | "proc" => app.table = true,
                 "capacity" => app.capacity = true,
@@ -204,7 +210,14 @@ impl Settings {
             }
         }
         ensure!(
-            app.cpu || app.sm || app.table || app.capacity || app.queue,
+            app.cpu
+                || app.sm
+                || app.hbm
+                || app.mem
+                || app.net
+                || app.table
+                || app.capacity
+                || app.queue,
             "shown_boxes must include at least one box"
         );
         Ok(app)
@@ -322,6 +335,25 @@ mod tests {
         let parsed: Settings = toml::from_str(&printed).unwrap();
         assert_eq!(parsed.widths, cfg.widths);
         assert_eq!(parsed.columns, cfg.columns);
+    }
+
+    #[test]
+    fn resource_panels_can_stand_alone() {
+        for (names, enabled) in [
+            ("mem", [true, false, false]),
+            ("net", [false, true, false]),
+            ("hbm", [false, false, true]),
+            ("gpu1 mem net", [true, true, true]),
+        ] {
+            let app = Settings {
+                shown_boxes: names.into(),
+                ..Settings::default()
+            }
+            .app()
+            .unwrap();
+            assert_eq!([app.mem, app.net, app.hbm], enabled);
+            assert!(!app.table && !app.cpu && !app.sm && !app.queue && !app.capacity);
+        }
     }
 
     #[test]

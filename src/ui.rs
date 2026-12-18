@@ -1,4 +1,5 @@
 mod overview;
+mod resources;
 use crate::{
     app::{App, Mode},
     columns::{ALL, Column},
@@ -63,16 +64,16 @@ impl Grid {
 
 // Reserve a summary strip in each panel, then distribute spare rows between
 // task and device graphs. Keep four GPUs side by side when space permits.
-fn grids(app: &App, width: u16, room: u16) -> [Grid; 2] {
-    let mut grid = [Grid::default(); 2];
+fn grids(app: &App, width: u16, room: u16) -> [Grid; 3] {
+    let mut grid = [Grid::default(); 3];
     let Some(job) = app.current() else {
         return grid;
     };
-    let enabled = [app.cpu, app.sm];
+    let enabled = [app.cpu, app.sm, app.hbm];
     let mut remaining = (room as usize).saturating_sub(3 * enabled.iter().filter(|&&v| v).count());
     let max_cols = (width as usize / 26).max(1);
-    let mut desired = [0; 2];
-    for i in 0..2 {
+    let mut desired = [0; 3];
+    for i in 0..3 {
         let n = job.traces[i].len();
         if !enabled[i] || n == 0 {
             continue;
@@ -80,9 +81,13 @@ fn grids(app: &App, width: u16, room: u16) -> [Grid; 2] {
         let target = if i == 0 && room >= 32 { 2 } else { 4 };
         grid[i].cols = target.min(max_cols).min(n);
         desired[i] = n.div_ceil(grid[i].cols);
+        if remaining > 0 {
+            grid[i].rows = 1;
+            remaining -= 1;
+        }
     }
     while remaining > 0 {
-        let Some(i) = (0..2)
+        let Some(i) = (0..3)
             .filter(|&i| grid[i].rows < desired[i])
             .max_by_key(|&i| desired[i] * 1000 / (grid[i].rows + 1))
         else {
@@ -110,7 +115,7 @@ fn draw_grid(f: &mut Frame, area: Rect, app: &App, t: &Theme, metric: usize, gri
         let end = (rows * (app.detail_page + 1) / app.detail_pages).max(start + 1);
         (start * grid.cols, (end - start) * grid.cols)
     };
-    let scale = if metric == 0 { "cpu" } else { "gpu" };
+    let scale = ["cpu", "gpu", "used"][metric];
     let label_width = if metric == 0 { 4 } else { 6 };
     for (i, trace) in traces.iter().skip(offset).take(count).enumerate() {
         let col = i % grid.cols;
@@ -155,11 +160,11 @@ fn draw_grid(f: &mut Frame, area: Rect, app: &App, t: &Theme, metric: usize, gri
 }
 
 fn heatmap(f: &mut Frame, area: Rect, app: &App, t: &Theme, metric: usize, grid: Grid) {
-    let (label, scale, outline) = if metric == 0 {
-        ("1 CPU", "cpu", "cpu_box")
-    } else {
-        ("5 SM", "gpu", "gpu_box")
-    };
+    let (label, scale, outline) = [
+        ("1 CPU", "cpu", "cpu_box"),
+        ("5 SM", "gpu", "gpu_box"),
+        ("6 HBM", "used", "gpu_box"),
+    ][metric];
     let scope = if app.focus
         && let Some(job) = app.current()
     {
@@ -222,7 +227,7 @@ fn heatmap(f: &mut Frame, area: Rect, app: &App, t: &Theme, metric: usize, grid:
             let value = frame.get(&key).and_then(|pair| pair[metric]);
             cells.push(spark(t, scale, value).bg(t.color("meter_bg")));
         }
-        let col = if metric == 0 { Column::Cpu } else { Column::Sm };
+        let col = [Column::Cpu, Column::Sm, Column::Hbm][metric];
         cells.push(Span::styled(
             format!(" {:>5}", col.display(job)),
             style.bold(),
@@ -436,10 +441,11 @@ fn overlay(f: &mut Frame, app: &App, t: &Theme) {
                     "             sm:? finds jobs without a reading",
                     " o or F2     Columns (v toggles Vim keys inside)",
                     " Enter       Job details",
-                    " 1 / 5 / 4   Toggle CPU / SM / jobs",
+                    " 1 / 5 / 6   CPU / SM / HBM histories",
+                    " 2 / 3 / 4   Memory & disk / network / jobs",
                     " 7 / 8       Capacity / queue    w Waits or starts",
                     " , / .       Previous / next summary page",
-                    " F           Per-task CPU and per-GPU histories",
+                    " F           Focus tasks, GPUs and job hosts",
                     " [ ]         Previous / next graph page in focus",
                     " ·           No sample         — Value unavailable",
                     " q           Quit              ? Help",
@@ -480,9 +486,16 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
         f.render_widget(Paragraph::new("Resize to 30 × 6 or larger"), area);
         return;
     }
-    let count = app.cpu as u16 + app.sm as u16;
+    let count = app.cpu as u16 + app.sm as u16 + app.hbm as u16;
     let room = area.height.saturating_sub(if app.table { 7 } else { 3 });
-    let summary = overview::height(app, area, room, count);
+    let host_height = resources::height(app, area.width, room, count);
+    let room = room.saturating_sub(host_height);
+    let summary = overview::height(
+        app,
+        area,
+        room.saturating_sub(if app.focus { count } else { 0 }),
+        count,
+    );
     let room = room.saturating_sub(summary);
     let steps = if app.focus {
         1
@@ -504,9 +517,9 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
     let grid = if app.focus && height > 0 {
         grids(app, area.width - 2, room)
     } else {
-        [Grid::default(); 2]
+        [Grid::default(); 3]
     };
-    app.detail_pages = (0..2)
+    app.detail_pages = (0..3)
         .filter(|&i| grid[i].capacity() > 0)
         .filter_map(|i| {
             app.current()
@@ -515,10 +528,12 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
         .max()
         .unwrap_or(1);
     app.detail_page = app.detail_page.min(app.detail_pages - 1);
-    let [top, cpu, sm, summaries, body, filter, help] = Layout::vertical([
+    let [top, cpu, sm, hbm, hosts, summaries, body, filter, help] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(height * app.cpu as u16 + grid[0].rows as u16),
         Constraint::Length(height * app.sm as u16 + grid[1].rows as u16),
+        Constraint::Length(height * app.hbm as u16 + grid[2].rows as u16),
+        Constraint::Length(host_height),
         Constraint::Length(summary),
         Constraint::Min(0),
         Constraint::Length(1),
@@ -548,6 +563,10 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
     if sm.height > 0 {
         heatmap(f, sm, app, t, 1, grid[1])
     }
+    if hbm.height > 0 {
+        heatmap(f, hbm, app, t, 2, grid[2]);
+    }
+    resources::draw(f, hosts, app, t);
     overview::draw(f, summaries, app, t);
     if app.table {
         table(f, body, app, t)
@@ -571,11 +590,11 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
     let hints = if matches!(app.mode, Mode::Filter(_)) {
         " Enter or ↓ apply   Esc cancel   Del clear "
     } else if app.focus {
-        " F overview   ↑/↓ job   [ ] graph pages   1/5/7/8/4 boxes   / filter   ? help   q quit "
+        " F overview   ↑/↓ job   [ ] graph pages   1–8 boxes   / filter   ? help   q quit "
     } else if app.vim_keys {
-        " / filter   j/k move   h/l sort   g/G first/last   o columns   H help   q quit   r reverse   F focus   e tree   1/5/7/8/4 boxes "
+        " / filter   j/k move   h/l sort   g/G first/last   o columns   H help   q quit   r reverse   F focus   e tree   1–8 boxes "
     } else {
-        " f or / filter   ← → sort   r reverse   o columns   h help   q quit   F focus   e tree   1/5/7/8/4 boxes "
+        " f or / filter   ← → sort   r reverse   o columns   h help   q quit   F focus   e tree   1–8 boxes "
     };
     f.render_widget(Line::from(hints).fg(t.color("graph_text")), help);
     overlay(f, app, t)

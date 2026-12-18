@@ -4,6 +4,7 @@ mod config;
 mod data;
 mod live;
 mod overview;
+mod resources;
 mod theme;
 mod trace;
 mod ui;
@@ -103,6 +104,7 @@ fn demo_tick(app: &mut App, jobs: &[data::Job], tick: i64) {
         job.elapsed = job.elapsed.map(|s| s.saturating_add_signed(tick));
     }
     app.set_overview(overview::demo(app.scope.as_deref(), tick));
+    app.record_resources(resources::demo(&jobs, tick));
     app.update(jobs);
 }
 
@@ -130,6 +132,7 @@ fn main() -> Result<()> {
         let frame = live::snapshot(&settings.hub()?, settings.cluster.as_deref())?;
         app.status = frame.status;
         app.set_overview(frame.overview);
+        app.record_resources(frame.resources);
         app.update(frame.jobs);
     } else {
         updates = Some(live::start(
@@ -139,7 +142,7 @@ fn main() -> Result<()> {
         ));
     }
     if args.snapshot {
-        let height = if app.focus { 42 } else { 28 };
+        let height = if app.focus { 68 } else { 38 };
         print!("{}", snapshot(&mut app, &theme, 136, height)?);
         return Ok(());
     }
@@ -161,6 +164,7 @@ fn main() -> Result<()> {
                             last_success = Some(tick);
                             app.status = frame.status;
                             app.set_overview(frame.overview);
+                            app.record_resources(frame.resources);
                             app.update(frame.jobs);
                         }
                         Err(e) => {
@@ -330,7 +334,7 @@ mod tests {
         press(&mut app, Char('F'));
         let view = snapshot(&mut app, &Theme::default(), 120, 25).unwrap();
         assert!(view.contains("selected"));
-        assert_eq!(view.matches('›').count(), 2);
+        assert_eq!(view.matches('›').count(), 3);
     }
     #[test]
     fn tree_filter_and_columns() {
@@ -378,7 +382,7 @@ mod tests {
         assert!(parse_width("unknown=12").is_err());
     }
     #[test]
-    fn focus_retains_history_and_pages_both_panels() {
+    fn focus_retains_history_and_pages_all_three_panels() {
         let mut app = app();
         let demo = data::demo().unwrap();
         for tick in -181..=0 {
@@ -387,14 +391,19 @@ mod tests {
         let job = app.current().unwrap();
         assert_eq!(job.traces[0].len(), 10);
         assert_eq!(job.traces[1].len(), 60);
+        assert_eq!(job.traces[2].len(), 60);
+        assert_eq!(job.traces[2][44].history.len(), trace::SAMPLES);
+        assert!(job.traces[2][44].value.unwrap() > 80.);
         let stalled = &job.traces[1][44];
         assert_eq!(stalled.history.len(), trace::SAMPLES);
         assert_eq!(stalled.value, Some(0.));
         assert!(job.sm.unwrap() > 85.);
         press(&mut app, Char('F'));
         let theme = Theme::default();
-        let view = snapshot(&mut app, &theme, 136, 42).unwrap();
-        assert!(view.contains("07.2") && view.contains("09.5"));
+        let view = snapshot(&mut app, &theme, 136, 68).unwrap();
+        assert_eq!(view.matches("07.2").count(), 2);
+        assert_eq!(view.matches("09.5").count(), 2);
+        assert!(view.contains("2 Memory · job hosts") && view.contains("3 Network · job hosts"));
         let compact = snapshot(&mut app, &theme, 80, 24).unwrap();
         assert!(!compact.contains("09.5"));
         press(&mut app, Char('['));
@@ -433,6 +442,12 @@ mod tests {
         app.demo = true;
         app.filter = "gpus>9999".into();
         demo_tick(&mut app, &data::demo().unwrap(), 0);
+        let all = snapshot(&mut app, &theme, 136, 38).unwrap();
+        assert!(all.contains("2 Memory") && all.contains("3 Network") && all.contains("6 HBM"));
+        assert!(all.contains("NVLink") && all.contains("GiB/s"));
+        for key in ['2', '3', '6'] {
+            press(&mut app, Char(key));
+        }
         let view = snapshot(&mut app, &theme, 80, 24).unwrap();
         assert!(
             view.contains("No matching") && view.contains("7 Capacity") && view.contains("8 Queue")
@@ -440,10 +455,9 @@ mod tests {
         assert!(
             view.contains("10 / 104 GPUs") && view.contains("Oldest") && view.contains("Handoff 2")
         );
-        for key in ['2', '3', '6'] {
-            press(&mut app, Char(key));
-        }
-        assert_eq!(snapshot(&mut app, &theme, 80, 24).unwrap(), view);
+        assert!(
+            !view.contains("2 Memory") && !view.contains("3 Network") && !view.contains("6 HBM")
+        );
         press(&mut app, Char('w'));
         let starts = snapshot(&mut app, &theme, 80, 24).unwrap();
         assert!(starts.contains("8 Starts · 1h") && starts.contains("Max"));

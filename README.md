@@ -1,6 +1,6 @@
 # iristop
 
-A read-only terminal monitor for Iris clusters. Each row is an Iris job. The header shows GPU activity across reporting devices, including idle ones. Two color-coded heatmaps follow CPU and GPU activity by job. Capacity and Queue show which clusters have room and how long jobs are waiting. Rust, Ratatui and Crossterm provide incremental terminal drawing, keyboard input and a test backend for offline snapshots.
+A read-only terminal monitor for Iris clusters. Each row is an Iris job. The header shows GPU activity across reporting devices, including idle ones. Three heatmaps follow CPU usage, SM activity and HBM occupancy by job. Memory and Network show resource histories for the fleet or the selected job’s hosts. Capacity and Queue show which clusters have room and how long jobs are waiting. Rust, Ratatui and Crossterm provide incremental terminal drawing, keyboard input and a test backend for offline snapshots.
 
 ## Run
 
@@ -20,7 +20,7 @@ hub_cluster = "demo-hub"
 
 `hub_host` is a DNS hostname without a scheme, port or path. `hub_cluster` is the cluster name used for the hub’s own jobs and defaults to `hub`. Keep deployment details in a private configuration. Nix-generated files are readable by other local users. Only load configuration files you trust. Leave credentials out of the file. iristop reads the cached Cloudflare Access token in memory for the configured HTTPS origin and sends it only to that same origin. Redirects are disabled. If your session expires, refresh it with your normal Iris login procedure. Demo mode works without a hub or login.
 
-By default the live view includes all reporting clusters. `--cluster` scopes the header, summaries and job list. An interactive filter narrows just the list and heatmaps. `--snapshot` renders one 136 × 28 text frame (136 × 42 when focused) with the first page of results. `--demo` is completely offline and uses fictional jobs, simulated history and an independently simulated queue.
+By default the live view includes all reporting clusters. `--cluster` scopes the header, summaries and job list. An interactive filter narrows the list and heatmaps. Fleet totals stay independent of the filter. `--snapshot` renders one 136 × 38 text frame (136 × 68 when focused) with the first page of results. `--demo` is completely offline and uses fictional jobs, simulated history and an independently simulated queue.
 
 ## Read the summaries
 
@@ -30,13 +30,23 @@ By default the live view includes all reporting clusters. `--cluster` scopes the
 
 Press **w** for **Starts · 1h**. This shows jobs first assigned in the last hour, their requested GPUs, and median and maximum time from job submission to first assignment. It includes jobs that have since finished. The footer tracks the current pending job count over time in both modes. **Handoff** separately counts jobs waiting at the hub for a peer with capacity or for that peer to acknowledge receipt. It appears only in the all-cluster view.
 
-Both panels start visible. Press **7** or **8** to reclaim space for the heatmaps and job list. Narrow terminals stack the panels or reduce them to totals. Use **,** and **.** to page through longer lists. Keys 2, 3 and 6 remain unbound.
+Both panels start visible. Press **7** or **8** to reclaim space for the heatmaps and job list. Narrow terminals stack the panels or reduce them to totals. Use **,** and **.** to page through longer lists.
+
+## Memory and network
+
+**2 Memory** shows used and total bytes alongside a percentage. **Tasks** compares task RAM usage to RAM requests across running jobs with complete readings. **RAM** and **Disk** show physical RAM and local disk occupancy. **HBM** shows framebuffer occupancy on reporting GPUs. Totals sum bytes before computing percentages. A missing or zero capacity gives a gap.
+
+**3 Network** separates physical network interfaces (**NIC**) from GPU interconnect traffic (**NVLink**). Down arrows show receive rates and up arrows show transmit rates, in bytes per second. Each history scales to its own visible peak. A missing rate shows `—`. An idle link with valid samples shows `0B/s`.
+
+Both panels use the current cluster scope. Press **F** to see the selected job’s tasks and the hosts running them. Each physical host contributes once, including any other work on the same host. Panel **6 HBM** uses the stricter per-job GPU attribution rules described below.
+
+The [node query](src/sql/nodes.sql) reads RAM and disk gauges and the latest two network counters per host from `telemetry_v1.node_agent`. It divides the byte difference by elapsed time and discards counter resets, changed source identities and duplicate timestamps. NVLink uses DCGM’s per-GPU receive and transmit rates directly. Only reporting hosts contribute. On clusters without node-exporter telemetry, host RAM, disk and NIC readings stay unavailable. Task RAM, HBM and NVLink can still appear. The demo includes simulated host metrics.
 
 ## Try the focused view
 
 Run `iristop --demo --focus`. The simulated pretrain job has 10 tasks and 60 fictional GPUs. Watch CPU task `07` spike when GPU `07.2` goes idle for 15 seconds every 32 seconds. The summary strip above each grid shows how much the job average conceals. Press `F` to return to the overview. Move between jobs with ↑ / ↓ and use `[` / `]` to page through larger grids.
 
-Each CPU graph shows one running task’s usage relative to its request. Each SM graph shows the average fraction of active streaming multiprocessors on one GPU. Labels use a job-local node number ordered by the first running task on each node, then the DCGM GPU index. The histories follow task attempts and GPU UUIDs while you browse other jobs. Missing or ambiguous placement leaves a gap. If the GPU count is unchanged, the grid retains its last labels for up to eight missed polls, with no current reading. Live history starts at launch. Focusing never sends extra requests.
+Each CPU graph shows one running task’s usage relative to its request. Each SM graph shows the average fraction of active streaming multiprocessors on one GPU. Each HBM graph shows the fraction of that GPU’s framebuffer in use. Labels use a job-local node number ordered by the first running task on each node, then the DCGM GPU index. The histories follow task attempts and GPU UUIDs while you browse other jobs. Missing or ambiguous placement leaves a gap. If the GPU count is unchanged, the grid retains its last labels for up to eight missed polls, with no current reading. Live history starts at launch. Focusing never sends extra requests.
 
 ## Configuration
 
@@ -54,7 +64,7 @@ This example uses [btop setting names](https://github.com/aristocratos/btop/blob
 cluster = "demo-amber"
 update_ms = 15000
 vim_keys = true
-shown_boxes = "cpu gpu0 capacity queue proc"
+shown_boxes = "cpu gpu0 gpu1 mem net capacity queue proc"
 proc_sorting = "gpus"
 proc_reversed = false
 proc_tree = false
@@ -67,7 +77,7 @@ user = 20
 ```
 
 - Omit `cluster` or use an empty string for all clusters. `update_ms` accepts 10,000 to 3,600,000 milliseconds. The CLI flag `--refresh` uses seconds.
-- `shown_boxes` is a space-separated list of panels. Use `cpu` for CPU history, `gpu0` or `sm` for SM history, `capacity` and `queue` for the summaries, and `proc` or `jobs` for the table. `focus` limits both heatmaps to the selected job.
+- `shown_boxes` is a space-separated list of panels. Use `cpu` for CPU history, `gpu0` or `sm` for SM history, `gpu1` or `hbm` for HBM history, `mem` for memory and disk, `net` for network, `capacity` and `queue` for the summaries, and `proc` or `jobs` for the table. `focus` limits the heatmaps to the selected job and scopes physical readings to its hosts. Explicit `shown_boxes` lists keep their original selection.
 - `proc_sorting` takes an enabled column key. The fallback is `gpus` when enabled, otherwise the first column. `proc_reversed = true` changes descending order to ascending.
 - `color_theme = "stylix"` searches for `stylix.theme` in the user's `iristop/themes` and `btop/themes` directories, then `/etc/iristop/themes`. A full file path also works. Use `"Default"` for the built-in palette or omit the setting to use the installed theme. Set `theme_background = false` for the terminal background.
 
@@ -86,11 +96,12 @@ With Vim keys enabled, **j / k** move down / up, **h / l** cycle sort columns, a
 | Enter | Inspect one job. Use ↑ ↓ or PgUp PgDn to scroll and Esc to close. |
 | e and Space | Toggle the parent/child job tree and fold or unfold a branch. Sorting applies within each group. |
 | + or =, − | Lengthen or shorten the update interval for this session. |
-| 1, 5, 4 | Toggle CPU history, SM history and the job list independently. |
+| 1, 5, 6 | Toggle CPU, SM and HBM histories independently. |
+| 2, 3, 4 | Toggle memory and disk, network and the job list. |
 | 7, 8 | Toggle cluster capacity and the priority queue independently. |
 | w | Switch the queue between current waits and starts over the last hour. |
 | , and . | Previous and next summary page when rows overflow. |
-| F | Toggle per-task CPU and per-GPU histories for the selected job. |
+| F | Toggle focused task, GPU and host histories for the selected job. |
 | [ and ] | Page through focused graphs. |
 | ? or F1 | Help |
 | q or Ctrl+C | Quit from the list. Ctrl+C works in any mode. |
