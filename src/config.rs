@@ -13,6 +13,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum OverviewMode {
+    #[default]
+    Clusters,
+    Jobs,
+}
+
 #[derive(Deserialize, Serialize, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -24,6 +32,7 @@ pub struct Settings {
     color_theme: PathBuf,
     theme_background: bool,
     shown_boxes: String,
+    overview_mode: OverviewMode,
     proc_sorting: Option<Column>,
     proc_reversed: bool,
     proc_tree: bool,
@@ -44,6 +53,7 @@ impl Default for Settings {
             color_theme: PathBuf::new(),
             theme_background: true,
             shown_boxes: "cpu gpu0 gpu1 mem net capacity queue proc".into(),
+            overview_mode: OverviewMode::default(),
             proc_sorting: None,
             proc_reversed: false,
             proc_tree: false,
@@ -178,6 +188,7 @@ impl Settings {
         app.tree = self.proc_tree;
         app.descending = !self.proc_reversed;
         app.focus = self.focus;
+        app.overview_mode = self.overview_mode;
         app.sort = self.proc_sorting.unwrap_or(app.sort);
         for (&col, &width) in &self.widths {
             ensure!(
@@ -360,6 +371,7 @@ mod tests {
     fn invalid_settings_fail_before_live_access() {
         for s in [
             "vim_key=true",
+            "overview_mode='invalid'",
             "proc_sorting='bad'",
             "columns=['madeup']",
             "widths.bad=12",

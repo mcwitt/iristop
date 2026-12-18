@@ -261,11 +261,7 @@ impl Monitor {
         let mut capacity = summaries.peers.capacity(None, now);
         data::add_telemetry(&mut capacity, &hardware, None, now);
         overview::add_capacity(&mut views, capacity);
-        for name in resources
-            .clusters
-            .keys()
-            .chain(jobs.iter().map(|j| &j.cluster))
-        {
+        for name in resources.clusters.keys() {
             views.entry(Some(name.clone())).or_default();
         }
         for (scope, view) in &mut views {

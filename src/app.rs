@@ -45,6 +45,7 @@ pub struct App {
     pub overview_page: usize,
     pub overview_pages: usize,
     pub focus: bool,
+    pub overview_mode: crate::config::OverviewMode,
     pub detail_page: usize,
     pub detail_pages: usize,
     pub tree: bool,
@@ -90,6 +91,7 @@ impl App {
             overview_page: 0,
             overview_pages: 1,
             focus: false,
+            overview_mode: Default::default(),
             detail_page: 0,
             detail_pages: 1,
             tree: false,
@@ -127,6 +129,20 @@ impl App {
             .unwrap_or_else(|| col.width())
     }
 
+    pub fn cluster_graphs(&self) -> bool {
+        !self.focus && self.overview_mode == crate::config::OverviewMode::Clusters
+    }
+
+    pub fn graph_clusters(&self) -> impl Iterator<Item = &str> {
+        self.scope.as_deref().into_iter().chain(
+            self.history
+                .back()
+                .filter(|_| self.scope.is_none())
+                .into_iter()
+                .flat_map(|frame| frame.clusters.keys().map(String::as_str)),
+        )
+    }
+
     pub fn current(&self) -> Option<&Job> {
         self.rows.get(self.selected).map(|r| &self.jobs[r.0])
     }
@@ -161,7 +177,9 @@ impl App {
         let mut choices: std::collections::BTreeSet<_> = self.views.keys().cloned().collect();
         choices.insert(None);
         choices.insert(self.scope.clone());
-        choices.extend(self.jobs.iter().map(|j| Some(j.cluster.clone())));
+        if let Some(frame) = self.history.back() {
+            choices.extend(frame.clusters.keys().cloned().map(Some));
+        }
         let index = choices.iter().position(|c| c == &self.scope).unwrap_or(0);
         self.mode = Mode::Clusters {
             choices: choices.into_iter().collect(),
@@ -172,9 +190,10 @@ impl App {
     pub fn update(&mut self, update: crate::data::Update) {
         let crate::data::Update {
             mut jobs,
-            resources,
+            mut resources,
             views,
         } = update;
+        resources.add_views(&views);
         self.set_views(views);
         crate::trace::advance(&mut self.jobs, &mut jobs);
         let key = self.current().map(Job::key);
@@ -406,10 +425,8 @@ impl App {
                     self.focus = !self.focus;
                     self.detail_page = 0;
                 }
-                Char(']') if self.focus => {
-                    self.detail_page = (self.detail_page + 1) % self.detail_pages
-                }
-                Char('[') if self.focus => {
+                Char(']') => self.detail_page = (self.detail_page + 1) % self.detail_pages,
+                Char('[') => {
                     self.detail_page =
                         (self.detail_page + self.detail_pages - 1) % self.detail_pages
                 }
@@ -437,7 +454,7 @@ impl App {
                         End => end,
                         _ => self.selected,
                     };
-                    if self.selected != before {
+                    if self.focus && self.selected != before {
                         self.detail_page = 0;
                     }
                     return false;

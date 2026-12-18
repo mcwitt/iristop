@@ -2,7 +2,7 @@
 //! each host contributes once even when it runs several tasks from the job.
 use crate::data::{DeviceSample, Job, Key, Node};
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -74,8 +74,8 @@ impl Totals {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct JobSample {
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Sample {
     pub utilization: [Option<f64>; 3],
     pub totals: Totals,
 }
@@ -84,16 +84,30 @@ pub struct JobSample {
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Frame {
     pub fleet: Totals,
-    pub clusters: HashMap<String, Totals>,
-    pub jobs: HashMap<Key, JobSample>,
+    pub clusters: BTreeMap<String, Sample>,
+    pub jobs: HashMap<Key, Sample>,
 }
 
 impl Frame {
+    // Use the same physical readings as Capacity, including idle devices.
+    // Keep a row with missing samples for peers without current telemetry.
+    pub fn add_views(&mut self, views: &crate::overview::Views) {
+        for (name, view) in views {
+            if let Some(name) = name {
+                let cluster = self.clusters.entry(name.clone()).or_default();
+                if let Some(c) = view.capacity.first() {
+                    cluster.utilization[1] = c.sm;
+                    cluster.utilization[2] = c.hbm;
+                }
+            }
+        }
+    }
+
     pub fn get(&self, key: Option<&Key>, scope: Option<&str>) -> Totals {
         match key {
             Some(key) => self.jobs.get(key).map(|s| s.totals).unwrap_or_default(),
             None => match scope {
-                Some(c) => self.clusters.get(c).copied().unwrap_or_default(),
+                Some(c) => self.clusters.get(c).map(|s| s.totals).unwrap_or_default(),
                 None => self.fleet,
             },
         }
@@ -109,10 +123,22 @@ fn collect(jobs: &[Job], hosts: Hosts) -> Frame {
             .clusters
             .entry(cluster.clone())
             .or_default()
+            .totals
             .merge(host);
         frame.fleet.merge(host);
     }
+    let mut cpu: HashMap<&str, Usage> = HashMap::new();
     for j in jobs {
+        let cluster = frame.clusters.entry(j.cluster.clone()).or_default();
+        // Only include requests with a matching task sample. A partially
+        // sampled job still contributes its measured tasks.
+        if let Some(cores) = j.cores {
+            let usage = cpu.entry(&j.cluster).or_default();
+            for pct in j.task_traces.iter().filter_map(|task| task.value) {
+                usage.add(Some(cores * pct / 100.), Some(cores));
+            }
+            cluster.utilization[0] = usage.percent();
+        }
         let mut totals = Totals::default();
         for node in &j.hosts {
             if let Some(host) = hosts.get(&(j.cluster.clone(), node.clone())) {
@@ -124,12 +150,11 @@ fn collect(jobs: &[Job], hosts: Hosts) -> Frame {
             let used = total * pct / 100.;
             totals.memory[0].add(Some(used), Some(total));
             frame.fleet.memory[0].add(Some(used), Some(total));
-            frame.clusters.entry(j.cluster.clone()).or_default().memory[0]
-                .add(Some(used), Some(total));
+            cluster.totals.memory[0].add(Some(used), Some(total));
         }
         frame.jobs.insert(
             j.key(),
-            JobSample {
+            Sample {
                 utilization: [j.cpu, j.sm, j.hbm],
                 totals,
             },
@@ -197,6 +222,32 @@ pub fn demo(jobs: &[Job], tick: i64) -> Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cluster_cpu_weights_measured_tasks_by_request() {
+        let job = |cluster: &str, cores, readings: &[Option<f64>]| Job {
+            cluster: cluster.into(),
+            cores,
+            task_traces: readings
+                .iter()
+                .map(|&value| crate::trace::Trace::new(String::new(), String::new(), value))
+                .collect(),
+            ..Job::default()
+        };
+        let frame = collect(
+            &[
+                job("a", Some(1.), &[Some(100.), None]),
+                job("a", Some(3.), &[Some(0.)]),
+                job("a", None, &[Some(100.)]),
+                job("b", Some(2.), &[Some(150.), Some(100.)]),
+                job("c", Some(4.), &[None]),
+            ],
+            Hosts::default(),
+        );
+        assert_eq!(frame.clusters["a"].utilization[0], Some(25.));
+        assert_eq!(frame.clusters["b"].utilization[0], Some(125.));
+        assert_eq!(frame.clusters["c"].utilization[0], None);
+    }
 
     #[test]
     fn mixed_samples_keep_hosts_distinct_from_gpus_and_respect_cluster_scope() {

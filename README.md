@@ -1,6 +1,6 @@
 # iristop
 
-A read-only terminal monitor for Iris clusters. Each row is an Iris job. The header shows GPU activity across reporting devices, including idle ones. Three heatmaps follow CPU usage, SM activity and HBM occupancy by job. Memory and Network show resource histories for the fleet or the selected job’s hosts. Capacity and Queue show which clusters have room and how long jobs are waiting. Rust, Ratatui and Crossterm provide incremental terminal drawing, keyboard input and a test backend for offline snapshots.
+A read-only terminal monitor for Iris clusters. Each row is an Iris job. The header shows GPU activity across reporting devices, including idle ones. Three heatmaps follow CPU usage, SM activity and HBM occupancy by cluster. Press **F** to inspect a job’s tasks and individual GPUs. Memory and Network show resource histories for the fleet or the selected job’s hosts. Capacity and Queue show which clusters have room and how long jobs are waiting. Rust, Ratatui and Crossterm provide incremental terminal drawing, keyboard input and a test backend for offline snapshots.
 
 ## Run
 
@@ -22,7 +22,9 @@ hub_cluster = "demo-hub"
 
 Press **c** to choose a cluster for the whole dashboard. The picker shows job counts and free versus total GPUs on wider terminals. Use ↑ / ↓ or Vim j / k and press Enter to apply. Esc cancels. Choose **All clusters** at the top to reset. The header shows the active scope.
 
-The picker starts at the configured `cluster` or `--cluster` value and defaults to all reporting clusters. Switching reuses the latest poll and each cluster’s history, including its queue and resource samples. It leaves the startup configuration untouched. The interactive job filter stays active within the selected cluster and narrows the list and heatmaps. Summary totals stay independent of the filter.
+The picker starts at the configured `cluster` or `--cluster` value and defaults to all reporting clusters. Switching reuses the latest poll and each cluster’s history, including its queue and resource samples. It leaves the startup configuration untouched. The job filter stays active within the selected cluster. It narrows the job list and any per-job graphs. Cluster histories and summary totals stay independent of the filter.
+
+**1 CPU**, **5 SM** and **6 HBM** show one history per cluster by default. Use **[** and **]** to page through clusters when space is tight. **CPU** shows usage as a percentage of requested cores across running tasks with both a fresh reading and a CPU request. This can exceed 100% and does not measure total host capacity. **SM** and **HBM** use the same readings as Capacity, including idle GPUs. Missing readings leave gaps.
 
 `--snapshot` renders one 136 × 38 text frame (136 × 68 when focused) with the first page of results. `--demo` is completely offline and uses fictional jobs, simulated history and an independently simulated queue.
 
@@ -71,6 +73,7 @@ cluster = "demo-amber"
 update_ms = 15000
 vim_keys = true
 shown_boxes = "cpu gpu0 gpu1 mem net capacity queue proc"
+overview_mode = "clusters"
 proc_sorting = "gpus"
 proc_reversed = false
 proc_tree = false
@@ -83,6 +86,7 @@ user = 20
 ```
 
 - Omit `cluster` or use an empty string for all clusters. `update_ms` accepts 10,000 to 3,600,000 milliseconds. The CLI flag `--refresh` uses seconds.
+- Set `overview_mode = "jobs"` to show one CPU, SM and HBM history per visible job in overview. Both modes use the same selected-job grids in focus.
 - `shown_boxes` is a space-separated list of panels. Use `cpu` for CPU history, `gpu0` or `sm` for SM history, `gpu1` or `hbm` for HBM history, `mem` for memory and disk, `net` for network, `capacity` and `queue` for the summaries, and `proc` or `jobs` for the table. `focus` limits the heatmaps to the selected job and scopes physical readings to its hosts. Explicit `shown_boxes` lists keep their original selection.
 - `proc_sorting` takes an enabled column key. The fallback is `gpus` when enabled, otherwise the first column. `proc_reversed = true` changes descending order to ascending.
 - `color_theme = "stylix"` searches for `stylix.theme` in the user's `iristop/themes` and `btop/themes` directories, then `/etc/iristop/themes`. A full file path also works. Use `"Default"` for the built-in palette or omit the setting to use the installed theme. Set `theme_background = false` for the terminal background.
@@ -109,7 +113,7 @@ With Vim keys enabled, **j / k** move down / up, **h / l** cycle sort columns, a
 | w | Switch the queue between current waits and starts over the last hour. |
 | , and . | Previous and next summary page when rows overflow. |
 | F | Toggle focused task, GPU and host histories, including per-GPU NVLink when panel 3 is visible. |
-| [ and ] | Page through focused graphs. |
+| [ and ] | Page through cluster histories or focused graphs. |
 | ? or F1 | Help |
 | q or Ctrl+C | Quit from the list. Ctrl+C works in any mode. |
 

@@ -214,6 +214,21 @@ fn heatmap(f: &mut Frame, area: Rect, app: &App, t: &Theme, metric: usize, grid:
             String::new()
         };
         format!("selected  ·  {count}{page}")
+    } else if app.focus {
+        "no job selected".into()
+    } else if app.cluster_graphs() {
+        let mut title = String::from("clusters");
+        if app.detail_pages > 1 {
+            title.push_str(&format!(
+                "  ·  [ ] {}/{}",
+                app.detail_page + 1,
+                app.detail_pages
+            ));
+        }
+        if metric == 0 {
+            title.push_str("  ·  % of task requests");
+        }
+        title
     } else {
         "jobs".to_owned()
     };
@@ -236,38 +251,58 @@ fn heatmap(f: &mut Frame, area: Rect, app: &App, t: &Theme, metric: usize, grid:
             grid,
         );
     }
-    let start = (app.selected + 1).saturating_sub(height);
-    let names = 18.min(inner.width / 3);
+    let rows: Vec<_> = if app.cluster_graphs() {
+        app.graph_clusters()
+            .skip(app.detail_page * height)
+            .take(height)
+            .map(|name| (name, None, false))
+            .collect()
+    } else {
+        let start = (app.selected + 1).saturating_sub(height);
+        app.rows
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(height)
+            .map(|(index, &(idx, _))| {
+                let job = &app.jobs[idx];
+                (job.name.as_str(), Some(job.key()), index == app.selected)
+            })
+            .collect()
+    };
+    let names = if app.cluster_graphs() { 26 } else { 18 }.min(inner.width / 3);
     let width = inner.width.saturating_sub(names + 9) as usize;
-    for (y, &(idx, _)) in app.rows.iter().skip(start).take(height).enumerate() {
-        let job = &app.jobs[idx];
-        let key = job.key();
-        let selected = start + y == app.selected;
+    for (y, (name, key, selected)) in rows.into_iter().enumerate() {
         let style = Style::new().fg(t.color(if selected { "hi_fg" } else { "graph_text" }));
         let mut cells = vec![
             Span::styled(if selected { "› " } else { "  " }, style),
             Span::styled(
-                format!("{:<n$}", clip(&job.name, names), n = names as usize),
+                format!("{:<n$}", clip(name, names), n = names as usize),
                 style,
             ),
             Span::raw(" ".repeat(width.saturating_sub(app.history.len()))),
         ];
+        let reading = |frame: &crate::resources::Frame| {
+            match &key {
+                Some(key) => frame.jobs.get(key),
+                None => frame.clusters.get(name),
+            }
+            .and_then(|sample| sample.utilization[metric])
+        };
         for frame in app
             .history
             .iter()
             .skip(app.history.len().saturating_sub(width))
         {
-            let value = frame
-                .jobs
-                .get(&key)
-                .and_then(|sample| sample.utilization[metric]);
-            cells.push(spark(t, scale, value).bg(t.color("meter_bg")));
+            cells.push(spark(t, scale, reading(frame)).bg(t.color("meter_bg")));
         }
-        let col = [Column::Cpu, Column::Sm, Column::Hbm][metric];
-        cells.push(Span::styled(
-            format!(" {:>5}", col.display(job)),
-            style.bold(),
-        ));
+        let current = app
+            .history
+            .back()
+            .and_then(reading)
+            .map(|v| format!("{v:.0}%"))
+            .unwrap_or_else(|| "—".into());
+        cells.push(Span::styled(format!(" {current:>5}"), style.bold()));
         f.render_widget(
             Line::from(cells),
             Rect::new(inner.x, inner.y + y as u16, inner.width, 1),
@@ -533,7 +568,7 @@ fn overlay(f: &mut Frame, app: &App, t: &Theme) {
                     " 7 / 8       Capacity / queue    w Waits or starts",
                     " , / .       Previous / next summary page",
                     " F           Focus tasks, GPUs and job hosts",
-                    " [ ]         Previous / next graph page in focus",
+                    " [ ]         Previous / next cluster or focused graph page",
                     " ·           No sample         — Value unavailable",
                     " q           Quit              ? Help",
                 ]
@@ -583,7 +618,11 @@ fn key_hints(app: &App, width: u16) -> String {
         help,
         "q quit",
         "/ filter",
-        if app.focus { "[ ] pages" } else { "" },
+        if app.focus || app.detail_pages > 1 {
+            "[ ] pages"
+        } else {
+            ""
+        },
         sort,
         "o columns",
         "1–8 boxes",
@@ -630,8 +669,17 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
         count,
     );
     let room = room.saturating_sub(summary);
+    let clusters = if app.cluster_graphs() {
+        app.graph_clusters().count()
+    } else {
+        0
+    };
     let steps = if app.focus {
         1
+    } else if app.cluster_graphs() {
+        // Leave space for a few job rows where possible.
+        let available = room.saturating_sub(if app.table { 2 } else { 0 }) / count.max(1);
+        clusters.clamp(1, available.saturating_sub(2).max(1) as usize) as u16
     } else {
         app.rows.len().clamp(
             1,
@@ -660,6 +708,9 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
         })
         .max()
         .unwrap_or(1);
+    if height > 2 && app.cluster_graphs() {
+        app.detail_pages = clusters.div_ceil(usize::from(height - 2)).max(1);
+    }
     app.detail_page = app.detail_page.min(app.detail_pages - 1);
     let [
         top,

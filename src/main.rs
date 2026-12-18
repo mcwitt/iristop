@@ -472,7 +472,7 @@ mod tests {
                 let hints = view.lines().last().unwrap();
                 assert!(hints.contains(movement) && hints.contains(help));
                 assert!(hints.contains(if focus { "F overview" } else { "F focus" }));
-                assert_eq!(hints.contains("[ ] pages"), focus);
+                assert_eq!(hints.contains("[ ] pages"), focus || app.detail_pages > 1);
                 press(&mut app, Char(if vim { 'H' } else { 'h' }));
                 assert_eq!(app.mode, app::Mode::Help);
                 press(&mut app, Esc);
@@ -548,6 +548,70 @@ mod tests {
         );
         press(&mut app, Char(','));
         assert_eq!(app.overview_page, 0);
+    }
+
+    #[test]
+    fn overview_histories_follow_clusters_and_ignore_job_navigation_and_filters() {
+        let mut app = app();
+        let theme = Theme::default();
+        for c in ['2', '3', '4', '7', '8'] {
+            press(&mut app, Char(c));
+        }
+        let all = snapshot(&mut app, &theme, 100, 30).unwrap();
+        assert!(all.contains("% of task requests"));
+        for cluster in ["demo-amber", "demo-blue", "demo-hub", "demo-jade"] {
+            assert_eq!(all.matches(&format!("│  {cluster}")).count(), 3);
+        }
+        let samples = app.history.back().unwrap();
+        for c in &app.overview().capacity {
+            assert_eq!(samples.clusters[&c.cluster].utilization[1..], [c.sm, c.hbm]);
+        }
+        assert_eq!(samples.clusters["demo-hub"].utilization[1..], [None, None]);
+        let first = snapshot(&mut app, &theme, 100, 15).unwrap();
+        assert!(first.contains("[ ] 1/2") && !first.contains("│  demo-jade"));
+        press(&mut app, Char(']'));
+        press(&mut app, Down);
+        let second = snapshot(&mut app, &theme, 100, 15).unwrap();
+        assert!(second.contains("[ ] 2/2") && second.contains("│  demo-jade"));
+        for c in "/gpus>9999".chars() {
+            press(&mut app, Char(c));
+        }
+        press(&mut app, Enter);
+        assert!(app.rows.is_empty());
+        let filtered = snapshot(&mut app, &theme, 100, 30).unwrap();
+        let graphs = |s: &str| {
+            s.lines()
+                .filter(|l| l.starts_with("│  demo-"))
+                .collect::<String>()
+        };
+        assert_eq!(graphs(&filtered), graphs(&all));
+        press(&mut app, Char('c'));
+        press(&mut app, Down);
+        press(&mut app, Enter);
+        let single = snapshot(&mut app, &theme, 100, 30).unwrap();
+        assert_eq!(single.matches("│  demo-amber").count(), 3);
+        assert!(!single.contains("demo-jade"));
+        press(&mut app, Char('F'));
+        assert!(
+            snapshot(&mut app, &theme, 100, 30)
+                .unwrap()
+                .contains("no job selected")
+        );
+    }
+
+    #[test]
+    fn optional_job_overview_tracks_selection() {
+        let cfg: config::Settings = toml::from_str("overview_mode='jobs'").unwrap();
+        let mut app = cfg.app().unwrap();
+        demo_tick(&mut app, &data::demo().unwrap(), 0);
+        press(&mut app, Down);
+        let view = snapshot(&mut app, &Theme::default(), 136, 42).unwrap();
+        assert_eq!(
+            view.matches(&format!("› {}", app.current().unwrap().name))
+                .count(),
+            3
+        );
+        assert!(view.contains("5 SM  ·  jobs"));
     }
 
     #[test]
