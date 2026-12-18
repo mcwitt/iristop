@@ -39,6 +39,12 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<Vec<T>> {
     Ok(rows)
 }
 
+pub struct Update {
+    pub views: crate::overview::Views,
+    pub resources: crate::resources::Frame,
+    pub jobs: Vec<Job>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Job {
     pub traces: [Vec<Trace>; 3],

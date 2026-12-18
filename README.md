@@ -20,7 +20,11 @@ hub_cluster = "demo-hub"
 
 `hub_host` is a DNS hostname without a scheme, port or path. `hub_cluster` is the cluster name used for the hub’s own jobs and defaults to `hub`. Keep deployment details in a private configuration. Nix-generated files are readable by other local users. Only load configuration files you trust. Leave credentials out of the file. iristop reads the cached Cloudflare Access token in memory for the configured HTTPS origin and sends it only to that same origin. Redirects are disabled. If your session expires, refresh it with your normal Iris login procedure. Demo mode works without a hub or login.
 
-By default the live view includes all reporting clusters. `--cluster` scopes the header, summaries and job list. An interactive filter narrows the list and heatmaps. Fleet totals stay independent of the filter. `--snapshot` renders one 136 × 38 text frame (136 × 68 when focused) with the first page of results. `--demo` is completely offline and uses fictional jobs, simulated history and an independently simulated queue.
+Press **c** to choose a cluster for the whole dashboard. The picker shows job counts and free versus total GPUs on wider terminals. Use ↑ / ↓ or Vim j / k and press Enter to apply. Esc cancels. Choose **All clusters** at the top to reset. The header shows the active scope.
+
+The picker starts at the configured `cluster` or `--cluster` value and defaults to all reporting clusters. Switching reuses the latest poll and each cluster’s history, including its queue and resource samples. It leaves the startup configuration untouched. The interactive job filter stays active within the selected cluster and narrows the list and heatmaps. Summary totals stay independent of the filter.
+
+`--snapshot` renders one 136 × 38 text frame (136 × 68 when focused) with the first page of results. `--demo` is completely offline and uses fictional jobs, simulated history and an independently simulated queue.
 
 ## Read the summaries
 
@@ -89,6 +93,7 @@ With Vim keys enabled, **j / k** move down / up, **h / l** cycle sort columns, a
 
 | Key | Action |
 | --- | --- |
+| c | Choose a cluster for all panels. Home then Enter restores All clusters. |
 | ↑ ↓, PgUp PgDn, Home End | Move the selection. A refresh keeps the same job selected when possible. |
 | ← → and r | Cycle the enabled sort columns and reverse the order. Missing values sort last. |
 | f or / | Edit the live filter. Enter or ↓ accepts, Esc cancels, Delete clears. Esc or Delete in the list clears the current filter, including a startup filter. Navigation letters are literal while typing. |
@@ -133,7 +138,7 @@ The header weights each reporting GPU equally. Its GPU coverage can differ from 
 
 - The background thread issues two sequential metrics queries, then waits 15 seconds by default. `--refresh` accepts 10 to 3600 seconds. Each query covers the last 120 seconds. The charts retain the last 180 successful polls in memory, newest on the right. Several polls may see the same forwarded sample.
 - A third query on startup and at most once per 90 seconds caches the inventory. It checks for a root heartbeat in `iris.task_state` within three minutes, then selects the latest job and attempt records from a 37-day window, following the longer lookback in the Iris observability examples. This excludes stale historical rows whose final update never arrived. Jobs or placements older than the window and clusters with delayed forwarding can be missing. Finelog is eventually consistent and the reads are separate snapshots.
-- At startup and at most once per minute, iristop reads `ControllerService.ListPeers` and, when in scope, `ListBackends` for the hub. It sums free and total amounts on reachable GPU backends with availability version 2 or 3 observed within 120 seconds. Missing or inconsistent reports show `—`. The footer marks totals partial when a controller list call fails or a displayed cluster lacks capacity data. SM and HBM reuse the faster metrics queries.
+- At startup and at most once per minute, iristop reads `ControllerService.ListPeers` and `ListBackends` for the hub. It keeps all scopes available even when started with `--cluster`. It sums free and total amounts on reachable GPU backends with availability version 2 or 3 observed within 120 seconds. Missing or inconsistent reports show `—`. The footer marks totals partial when a controller list call fails or a displayed cluster lacks capacity data. SM and HBM reuse the faster metrics queries.
 - On that same schedule, [the queue query](src/sql/queue.sql) joins the latest three-minute heartbeats to local task, attempt and job configuration records within 37 days. It compares pending counts to the cluster rollups and withholds current waits on a mismatch. Only reporting clusters contribute. Recent starts use `started_at` in the job history. For the all-cluster handoff count, one `ListJobs` page of pending jobs is checked for `PEER_STATUS_PENDING_SCHEDULING`. If the page is incomplete (over 500 jobs), the count stays unknown. Summary age measures time since the last fetch. Each sparkline point represents one summary refresh.
 - The Iris job keys include cluster and submission times. Task samples must match the attempt number and fall after its start. The hub clock determines sample freshness. Each query is capped at 50,000 rows and 64 MiB across the fleet. A failed or oversized summary read leaves its fields unavailable. If an inventory or metrics query fails or exceeds a cap, even with a cluster filter, the UI marks the previous frame stale and retries with exponential backoff.
 - The CLI does no writing on the hub. It keeps credentials, history and filter state in memory. Live output can contain job and user names. The output of `--print-config` includes any configured hub and cluster names. Use demo mode for public captures.

@@ -224,7 +224,10 @@ fn heatmap(f: &mut Frame, area: Rect, app: &App, t: &Theme, metric: usize, grid:
             .iter()
             .skip(app.history.len().saturating_sub(width))
         {
-            let value = frame.get(&key).and_then(|pair| pair[metric]);
+            let value = frame
+                .jobs
+                .get(&key)
+                .and_then(|sample| sample.utilization[metric]);
             cells.push(spark(t, scale, value).bg(t.color("meter_bg")));
         }
         let col = [Column::Cpu, Column::Sm, Column::Hbm][metric];
@@ -289,7 +292,7 @@ fn table(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let title = format!(
         " 4 Jobs  {}/{}  ·  {} {}  {}{} ",
         app.rows.len(),
-        app.jobs.len(),
+        app.scoped_count,
         app.sort.key(),
         arrow,
         if app.tree { "tree  " } else { "" },
@@ -376,6 +379,56 @@ fn table(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
 fn overlay(f: &mut Frame, app: &App, t: &Theme) {
     let mut lines = vec![];
     let (title, focus) = match app.mode {
+        Mode::Clusters { ref choices, index } => {
+            let width = f.area().width.min(80).saturating_sub(2);
+            let stats = width >= 50;
+            let names = width.saturating_sub(if stats { 30 } else { 6 });
+            if stats {
+                lines.push(
+                    Line::from(format!(
+                        "     {:<n$} {:>8} {:>14}",
+                        "Cluster",
+                        "Jobs",
+                        "Free / total",
+                        n = names as usize
+                    ))
+                    .bold()
+                    .fg(t.color("title")),
+                );
+            }
+            for (i, scope) in choices.iter().enumerate() {
+                let active = if scope == &app.scope { "●" } else { " " };
+                let cursor = if index == i { "›" } else { " " };
+                let name = clip(scope.as_deref().unwrap_or("All clusters"), names);
+                let mut label = format!(" {cursor} {active} {name:<n$}", n = names as usize);
+                if stats {
+                    let jobs = app
+                        .jobs
+                        .iter()
+                        .filter(|j| scope.as_ref().is_none_or(|c| c == &j.cluster))
+                        .count();
+                    let free = app
+                        .views
+                        .get(scope)
+                        .and_then(|v| v.slots())
+                        .map(|s| format!("{} / {}", s.free, s.total))
+                        .unwrap_or_else(|| "—".into());
+                    label.push_str(&format!(" {jobs:>8} {free:>14}"));
+                }
+                let line = Line::from(label);
+                lines.push(if i == index {
+                    line.bg(t.color("selected_bg"))
+                        .fg(t.color("selected_fg"))
+                        .bold()
+                } else {
+                    line
+                });
+            }
+            (
+                " Cluster  ·  ↑ ↓ select  ·  Enter apply  ·  Esc cancel ".into(),
+                index + stats as usize,
+            )
+        }
         Mode::Columns(index) => {
             for (i, c) in ALL.iter().enumerate() {
                 let check = if app.columns.contains(c) { "×" } else { " " };
@@ -439,6 +492,7 @@ fn overlay(f: &mut Frame, app: &App, t: &Theme) {
                     " f or /      Filter            Del Clear     Esc Cancel / clear list filter",
                     "             user:ada gpus>=4 cpu<80 elapsed>5m",
                     "             sm:? finds jobs without a reading",
+                    " c           Choose cluster for all panels",
                     " o or F2     Columns (v toggles Vim keys inside)",
                     " Enter       Job details",
                     " 1 / 5 / 6   CPU / SM / HBM histories",
@@ -553,7 +607,18 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
                 format!("  − {}s +", app.update_ms as f64 / 1000.),
                 Style::new().fg(t.color("hi_fg")),
             ),
-            Span::raw(format!("  {}", app.status)),
+            Span::styled(
+                format!("  [c] {}", app.scope.as_deref().unwrap_or("All clusters")),
+                Style::new().fg(t.color("title")).bold(),
+            ),
+            Span::raw(format!("  ·  {}", app.status)),
+            Span::raw(
+                if app.overview().activity.is_empty() || app.status != "LIVE" {
+                    String::new()
+                } else {
+                    format!("  ·  {}", app.overview().activity)
+                },
+            ),
         ]),
         top,
     );
@@ -590,11 +655,11 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
     let hints = if matches!(app.mode, Mode::Filter(_)) {
         " Enter or ↓ apply   Esc cancel   Del clear "
     } else if app.focus {
-        " F overview   ↑/↓ job   [ ] graph pages   1–8 boxes   / filter   ? help   q quit "
+        " c cluster   F overview   ↑/↓ job   [ ] graph pages   1–8 boxes   / filter   ? help   q quit "
     } else if app.vim_keys {
-        " / filter   j/k move   h/l sort   g/G first/last   o columns   H help   q quit   r reverse   F focus   e tree   1–8 boxes "
+        " c cluster   / filter   j/k move   h/l sort   g/G first/last   o columns   H help   q quit   r reverse   F focus   e tree   1–8 boxes "
     } else {
-        " f or / filter   ← → sort   r reverse   o columns   h help   q quit   F focus   e tree   1–8 boxes "
+        " c cluster   f or / filter   ← → sort   r reverse   o columns   h help   q quit   F focus   e tree   1–8 boxes "
     };
     f.render_widget(Line::from(hints).fg(t.color("graph_text")), help);
     overlay(f, app, t)

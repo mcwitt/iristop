@@ -103,9 +103,11 @@ fn demo_tick(app: &mut App, jobs: &[data::Job], tick: i64) {
         trace::simulate(job, tick);
         job.elapsed = job.elapsed.map(|s| s.saturating_add_signed(tick));
     }
-    app.set_overview(overview::demo(app.scope.as_deref(), tick));
-    app.record_resources(resources::demo(&jobs, tick));
-    app.update(jobs);
+    app.update(data::Update {
+        views: overview::demo(tick),
+        resources: resources::demo(&jobs, tick),
+        jobs,
+    });
 }
 
 fn main() -> Result<()> {
@@ -121,7 +123,6 @@ fn main() -> Result<()> {
     let mut updates = None;
     if args.demo {
         demo = data::demo()?;
-        demo.retain(|j| settings.cluster.as_ref().is_none_or(|s| j.cluster == *s));
         app.demo = true;
         app.update_ms = 1000;
         app.status = "DEMO  ·  simulated history".into();
@@ -129,15 +130,12 @@ fn main() -> Result<()> {
             demo_tick(&mut app, &demo, tick)
         }
     } else if args.snapshot {
-        let frame = live::snapshot(&settings.hub()?, settings.cluster.as_deref())?;
-        app.status = frame.status;
-        app.set_overview(frame.overview);
-        app.record_resources(frame.resources);
-        app.update(frame.jobs);
+        let frame = live::snapshot(&settings.hub()?)?;
+        app.status = "LIVE".into();
+        app.update(frame);
     } else {
         updates = Some(live::start(
             settings.hub()?,
-            settings.cluster,
             Duration::from_millis(app.update_ms),
         ));
     }
@@ -162,10 +160,8 @@ fn main() -> Result<()> {
                     Ok(update) => match update {
                         Ok(frame) => {
                             last_success = Some(tick);
-                            app.status = frame.status;
-                            app.set_overview(frame.overview);
-                            app.record_resources(frame.resources);
-                            app.update(frame.jobs);
+                            app.status = "LIVE".into();
+                            app.update(frame);
                         }
                         Err(e) => {
                             let age = last_success
@@ -209,7 +205,7 @@ mod tests {
     use crossterm::event::{KeyCode::*, KeyEvent, KeyModifiers};
     fn app() -> App {
         let mut app = App::new(columns::DEFAULT.to_vec(), String::new());
-        app.update(data::demo().unwrap());
+        demo_tick(&mut app, &data::demo().unwrap(), 0);
         app
     }
     fn press(app: &mut App, code: event::KeyCode) {
@@ -328,7 +324,7 @@ mod tests {
         press(&mut app, Char('r'));
         let mut jobs = data::demo().unwrap();
         jobs.reverse();
-        app.update(jobs);
+        demo_tick(&mut app, &jobs, 1);
         assert_eq!(app.current().unwrap().key(), key);
         assert_eq!(app.history.len(), 2);
         press(&mut app, Char('F'));
@@ -467,10 +463,14 @@ mod tests {
         assert!(!hidden.contains("7 Capacity") && !hidden.contains("8 Starts"));
         press(&mut app, Char('7'));
         for i in 0..7 {
-            app.overview.capacity.push(overview::Capacity {
-                cluster: format!("extra-{i}"),
-                ..Default::default()
-            });
+            app.views
+                .get_mut(&None)
+                .unwrap()
+                .capacity
+                .push(overview::Capacity {
+                    cluster: format!("extra-{i}"),
+                    ..Default::default()
+                });
         }
         let first = snapshot(&mut app, &theme, 80, 24).unwrap();
         assert!(first.contains("1/2") && first.contains("partial") && !first.contains("extra-6"));
@@ -485,14 +485,103 @@ mod tests {
     }
 
     #[test]
-    fn cluster_scope_and_summary_history_survive_resize() {
+    fn cluster_picker_switches_every_panel_without_a_poll() {
         let mut app = app();
         let theme = Theme::default();
+        let demo = data::demo().unwrap();
+        app.demo = true;
+        app.vim_keys = true;
+        app.filter = "gpus>0".into();
+        for tick in -4..=0 {
+            demo_tick(&mut app, &demo, tick);
+        }
+        let before = app.history.clone();
+        let original = app.overview().pending_jobs();
+        press(&mut app, Char('c'));
+        let picker = snapshot(&mut app, &theme, 100, 32).unwrap();
+        assert!(
+            picker.contains("● All clusters")
+                && picker.contains("Free / total")
+                && picker.contains("Enter apply")
+        );
+        press(&mut app, Char('j'));
+        press(&mut app, Enter);
+        assert_eq!(app.scope.as_deref(), Some("demo-amber"));
+        assert_eq!(app.filter, "gpus>0");
+        assert!(
+            app.rows
+                .iter()
+                .all(|&(i, _)| app.jobs[i].cluster == "demo-amber")
+        );
+        assert_eq!(
+            app.scoped_count,
+            demo.iter().filter(|j| j.cluster == "demo-amber").count()
+        );
+        let view = snapshot(&mut app, &theme, 136, 38).unwrap();
+        assert!(view.contains("[c] demo-amber") && view.contains("6 / 84 GPUs"));
+        assert!(view.contains("Memory · cluster") && view.contains("Network · cluster"));
+        assert!(!view.contains("demo-blue") && !view.contains("Handoff"));
+        assert_ne!(app.overview().pending_jobs(), original);
+        assert!(app.pending.iter().all(|p| p.contains_key(&app.scope)));
+        assert_eq!(app.history, before);
+        press(&mut app, Char('c'));
+        press(&mut app, Down);
+        press(&mut app, Esc);
+        assert_eq!(app.scope.as_deref(), Some("demo-amber"));
+        press(&mut app, Char('c'));
+        press(&mut app, Char('g'));
+        press(&mut app, Enter);
+        assert_eq!(app.scope, None);
+        assert_eq!(app.scoped_count, demo.len());
+        assert_eq!(app.overview().pending_jobs(), original);
+        assert_eq!(app.history, before);
+        press(&mut app, Char('/'));
+        press(&mut app, Char('c'));
+        assert!(app.filter.ends_with('c'));
+    }
+
+    #[test]
+    fn picker_keeps_idle_cluster_selection_stable_across_refreshes() {
+        let mut app = App::new(columns::DEFAULT.to_vec(), String::new());
+        let demo = data::demo().unwrap();
         app.scope = Some("demo-blue".into());
-        let mut data = overview::demo(app.scope.as_deref(), 0);
-        data.fetched = Some(Instant::now());
-        app.set_overview(data.clone());
-        app.set_overview(data);
+        app.vim_keys = false;
+        demo_tick(&mut app, &demo, 0);
+        assert_eq!(app.scoped_count, 1);
+        app.views.insert(Some("idle".into()), Default::default());
+        press(&mut app, Char('c'));
+        press(&mut app, End);
+        // A new cluster sorts before the highlighted choice.
+        demo_tick(&mut app, &demo, 1);
+        app.views.insert(Some("alpha".into()), Default::default());
+        press(&mut app, Enter);
+        assert_eq!(app.scope.as_deref(), Some("idle"));
+        assert!(app.rows.is_empty());
+        assert_eq!(app.overview().slots(), None);
+        let view = snapshot(&mut app, &Theme::default(), 136, 38).unwrap();
+        assert!(view.contains("No matching jobs") && !view.contains("demo-amber"));
+        press(&mut app, Char('c'));
+        press(&mut app, Home);
+        press(&mut app, Enter);
+        assert_eq!(app.rows.len(), demo.len());
+    }
+
+    #[test]
+    fn cluster_scope_and_summary_history_survive_resize() {
+        let mut app = App::new(columns::DEFAULT.to_vec(), String::new());
+        let theme = Theme::default();
+        app.scope = Some("demo-blue".into());
+        let mut views = overview::demo(0);
+        views.get_mut(&None).unwrap().fetched = Some(Instant::now());
+        for tick in 0..2 {
+            let jobs = data::demo().unwrap();
+            app.update(data::Update {
+                views: views.clone(),
+                resources: resources::demo(&jobs, tick),
+                jobs,
+            });
+        }
+        assert_eq!(app.history.len(), 2);
         assert_eq!(app.pending.len(), 1);
         let view = snapshot(&mut app, &theme, 136, 28).unwrap();
         assert!(view.contains("4 / 8 GPUs") && !view.contains("Handoff"));
@@ -518,7 +607,7 @@ mod tests {
             }
         }
         app.filter = "gpus>9999".into();
-        app.update(data::demo().unwrap());
+        demo_tick(&mut app, &data::demo().unwrap(), 0);
         assert!(
             snapshot(&mut app, &theme, 80, 24)
                 .unwrap()

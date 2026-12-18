@@ -33,7 +33,7 @@ impl Telemetry {
     }
 }
 
-#[derive(Default, Clone, Copy, Debug)]
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub struct Usage {
     pub used: f64,
     pub total: f64,
@@ -53,7 +53,7 @@ impl Usage {
     }
 }
 
-#[derive(Default, Clone, Copy, Debug)]
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub struct Totals {
     // Requested task RAM, physical RAM, local disk, device memory.
     pub memory: [Usage; 4],
@@ -74,17 +74,28 @@ impl Totals {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct JobSample {
+    pub utilization: [Option<f64>; 3],
+    pub totals: Totals,
+}
+
+// One history entry per successful metrics poll, shared across all scopes.
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct Frame {
     pub fleet: Totals,
-    pub jobs: HashMap<Key, Totals>,
+    pub clusters: HashMap<String, Totals>,
+    pub jobs: HashMap<Key, JobSample>,
 }
 
 impl Frame {
-    pub fn get(&self, key: Option<&Key>) -> Totals {
+    pub fn get(&self, key: Option<&Key>, scope: Option<&str>) -> Totals {
         match key {
-            Some(key) => self.jobs.get(key).copied().unwrap_or_default(),
-            None => self.fleet,
+            Some(key) => self.jobs.get(key).map(|s| s.totals).unwrap_or_default(),
+            None => match scope {
+                Some(c) => self.clusters.get(c).copied().unwrap_or_default(),
+                None => self.fleet,
+            },
         }
     }
 }
@@ -93,7 +104,12 @@ type Hosts = HashMap<(String, String), Totals>;
 
 fn collect(jobs: &[Job], hosts: Hosts) -> Frame {
     let mut frame = Frame::default();
-    for host in hosts.values() {
+    for ((cluster, _), host) in &hosts {
+        frame
+            .clusters
+            .entry(cluster.clone())
+            .or_default()
+            .merge(host);
         frame.fleet.merge(host);
     }
     for j in jobs {
@@ -108,23 +124,23 @@ fn collect(jobs: &[Job], hosts: Hosts) -> Frame {
             let used = total * pct / 100.;
             totals.memory[0].add(Some(used), Some(total));
             frame.fleet.memory[0].add(Some(used), Some(total));
+            frame.clusters.entry(j.cluster.clone()).or_default().memory[0]
+                .add(Some(used), Some(total));
         }
-        frame.jobs.insert(j.key(), totals);
+        frame.jobs.insert(
+            j.key(),
+            JobSample {
+                utilization: [j.cpu, j.sm, j.hbm],
+                totals,
+            },
+        );
     }
     frame
 }
 
-pub fn assemble(
-    jobs: &[Job],
-    scope: Option<&str>,
-    samples: Vec<HostSample>,
-    nodes: &[Node],
-) -> Frame {
+pub fn assemble(jobs: &[Job], samples: Vec<HostSample>, nodes: &[Node]) -> Frame {
     let mut hosts = Hosts::new();
     for h in samples {
-        if scope.is_some_and(|c| c != h.cluster) {
-            continue;
-        }
         let row = hosts.entry((h.cluster, h.node)).or_default();
         row.memory[1].add(h.ram_used, h.ram_total);
         row.memory[2].add(h.disk_used, h.disk_total);
@@ -132,9 +148,6 @@ pub fn assemble(
         row.rates[1] = h.tx;
     }
     for n in nodes {
-        if scope.is_some_and(|c| c != n.cluster) {
-            continue;
-        }
         let row = hosts
             .entry((n.cluster.clone(), n.node.clone()))
             .or_default();
@@ -205,15 +218,20 @@ mod tests {
             mem: Some(75.),
             ..Job::default()
         };
-        let f = assemble(std::slice::from_ref(&job), Some("demo-blue"), hosts, &nodes);
-        let focus = f.get(Some(&job.key()));
+        let f = assemble(std::slice::from_ref(&job), hosts, &nodes);
+        let focus = f.get(Some(&job.key()), None);
         assert_eq!(focus.memory[1].percent(), Some(30.));
         assert_eq!(f.fleet.memory[0].used, 6. * 1073741824.);
         assert_eq!(f.fleet.memory[1].percent(), Some(50.));
         assert_eq!(f.fleet.memory[2].percent(), Some(50.));
         assert_eq!(f.fleet.memory[3].percent(), Some(25.));
-        assert_eq!(f.fleet.rates, [Some(20.), Some(10.), Some(30.), Some(50.)]);
-        assert_eq!(focus.rates, f.fleet.rates);
+        assert_eq!(f.fleet.rates, [Some(40.), Some(30.), Some(30.), Some(50.)]);
+        assert_eq!(focus.rates, f.get(None, Some("demo-blue")).rates);
+        assert_eq!(
+            f.get(None, Some("demo-jade")).rates,
+            [Some(20.), Some(20.), None, None]
+        );
+        assert_eq!(f.get(None, Some("absent")).rates, [None; 4]);
     }
 
     #[test]
@@ -240,13 +258,13 @@ mod tests {
             rx: Some(0.),
             tx: Some(10.),
         };
-        let f = assemble(&jobs, None, vec![host], &[]);
+        let f = assemble(&jobs, vec![host], &[]);
         assert_eq!(f.fleet.rates, [Some(0.), Some(10.), None, None]);
         assert_eq!(f.fleet.memory[0].total, 8. * 1073741824.);
         assert_eq!(f.fleet.memory[1].percent(), None);
-        assert_eq!(f.get(Some(&jobs[0].key())).rates[1], Some(10.));
+        assert_eq!(f.get(Some(&jobs[0].key()), None).rates[1], Some(10.));
         assert_eq!(
-            f.get(Some(&Key("demo".into(), "0".into(), 1))).rates[1],
+            f.get(Some(&Key("demo".into(), "0".into(), 1)), None).rates[1],
             None
         );
     }

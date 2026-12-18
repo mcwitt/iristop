@@ -1,9 +1,9 @@
 //! Read-only Finelog queries and controller list calls. The same
 //! validated HTTPS origin scopes the credential helper and the request.
 //! The cluster filter, column choices and search text never reach SQL.
-use crate::data::{self, Job, Placement, Sample};
+use crate::data::{self, Placement, Sample, Update};
 use crate::overview::{
-    self, Overview, Wait,
+    self, Views, Wait,
     availability::{Peers, PendingJobs},
 };
 use crate::resources::{self, Telemetry};
@@ -158,48 +158,40 @@ fn query<T: DeserializeOwned>(
 struct Summaries {
     at: Instant,
     peers: Peers,
-    overview: Overview,
+    views: Views,
 }
 
 impl Summaries {
-    fn fetch(client: &Client, hub: &Hub, auth: &HeaderMap, scope: Option<&str>) -> Self {
+    fn fetch(client: &Client, hub: &Hub, auth: &HeaderMap) -> Self {
         let rpc = |path, body| post(client, hub, auth, path, &body).ok();
-        let mut overview = Overview::default();
-        let mut peers = Peers::default();
-        if scope != Some(hub.cluster.as_str()) {
-            if let Some(remote) = rpc(PEERS, serde_json::json!({}))
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            {
-                peers = remote;
-            } else {
-                overview.capacity_incomplete = true;
-            }
+        let remote = rpc(PEERS, serde_json::json!({}))
+            .and_then(|bytes| serde_json::from_slice::<Peers>(&bytes).ok());
+        let local = rpc(BACKENDS, serde_json::json!({}))
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let incomplete = remote.is_none() || local.is_none();
+        let mut peers = remote.unwrap_or_default();
+        if let Some(local) = local {
+            peers.add_hub(&hub.cluster, local);
         }
-        if scope.is_none_or(|s| s == hub.cluster) {
-            if let Some(local) = rpc(BACKENDS, serde_json::json!({}))
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            {
-                peers.add_hub(&hub.cluster, local);
-            } else {
-                overview.capacity_incomplete = true;
-            }
-        }
-        if scope.is_none() {
-            overview.handoff = rpc(
-                PENDING,
-                serde_json::json!({"query":{"stateFilter":"pending","limit":500}}),
-            )
-            .and_then(|bytes| serde_json::from_slice::<PendingJobs>(&bytes).ok())
-            .and_then(|jobs| jobs.handoff());
-        }
-        if let Ok(waits) = query::<Wait>(client, hub, auth, QUEUE) {
-            overview.pending = overview::bands(&waits, scope, false);
-            overview.recent = overview::bands(&waits, scope, true);
+        let handoff = rpc(
+            PENDING,
+            serde_json::json!({"query":{"stateFilter":"pending","limit":500}}),
+        )
+        .and_then(|bytes| serde_json::from_slice::<PendingJobs>(&bytes).ok())
+        .and_then(|jobs| jobs.handoff());
+        let mut views = query::<Wait>(client, hub, auth, QUEUE)
+            .map(|rows| overview::queue_views(&rows))
+            .unwrap_or_default();
+        let fleet = views.entry(None).or_default();
+        fleet.handoff = handoff;
+        fleet.capacity_incomplete = incomplete;
+        for name in peers.names() {
+            views.entry(Some(name.to_string())).or_default();
         }
         Self {
             at: Instant::now(),
             peers,
-            overview,
+            views,
         }
     }
 }
@@ -211,15 +203,8 @@ struct Monitor {
     cached: Option<(Instant, Vec<Placement>)>,
 }
 
-pub struct Frame {
-    pub overview: Overview,
-    pub resources: resources::Frame,
-    pub jobs: Vec<Job>,
-    pub status: String,
-}
-
 impl Monitor {
-    fn refresh(&mut self, hub: &Hub, cluster: Option<&str>) -> Result<Frame> {
+    fn refresh(&mut self, hub: &Hub) -> Result<Update> {
         let auth = credentials(hub)?;
         if self.client.is_none() {
             self.client = Some(
@@ -245,7 +230,7 @@ impl Monitor {
             .as_ref()
             .is_none_or(|s| s.at.elapsed() >= Duration::from_secs(60))
         {
-            self.summaries = Some(Summaries::fetch(client, hub, &auth, cluster));
+            self.summaries = Some(Summaries::fetch(client, hub, &auth));
         }
         let (at, placements) = self.cached.as_ref().unwrap();
         let usage = query::<Sample>(client, hub, &auth, TASKS).context("task samples")?;
@@ -269,37 +254,49 @@ impl Monitor {
             }
         }
         let hardware = data::group_devices(gpus);
-        let mut jobs = data::assemble(placements, &usage, &hardware, now);
-        jobs.retain(|j| cluster.is_none_or(|s| s == j.cluster));
-        let devices: u64 = jobs.iter().filter_map(|j| j.gpus).sum();
-        let busy = data::fleet_sm(&hardware, cluster, now)
-            .map(|(n, pct)| format!("SM {pct:.0}% across {n} reporting GPUs"))
-            .unwrap_or_else(|| "SM unavailable".into());
-        let status = format!(
-            "LIVE  ·  {}  ·  {busy}  ·  {devices} allocated  ·  inventory age at poll {}s",
-            cluster.unwrap_or("All clusters"),
-            at.elapsed().as_secs()
-        );
+        let jobs = data::assemble(placements, &usage, &hardware, now);
+        let resources = resources::assemble(&jobs, hosts, &hardware);
         let summaries = self.summaries.as_ref().unwrap();
-        let mut overview = summaries.overview.clone();
-        overview.fetched = Some(summaries.at);
-        overview.capacity = summaries.peers.capacity(cluster, now);
-        data::add_telemetry(&mut overview.capacity, &hardware, cluster, now);
-        Ok(Frame {
-            resources: resources::assemble(&jobs, cluster, hosts, &hardware),
+        let mut views = summaries.views.clone();
+        let mut capacity = summaries.peers.capacity(None, now);
+        data::add_telemetry(&mut capacity, &hardware, None, now);
+        overview::add_capacity(&mut views, capacity);
+        for name in resources
+            .clusters
+            .keys()
+            .chain(jobs.iter().map(|j| &j.cluster))
+        {
+            views.entry(Some(name.clone())).or_default();
+        }
+        for (scope, view) in &mut views {
+            view.fetched = Some(summaries.at);
+            let devices: u64 = jobs
+                .iter()
+                .filter(|j| scope.as_ref().is_none_or(|s| s == &j.cluster))
+                .filter_map(|j| j.gpus)
+                .sum();
+            let busy = data::fleet_sm(&hardware, scope.as_deref(), now)
+                .map(|(n, pct)| format!("SM {pct:.0}% across {n} reporting GPUs"))
+                .unwrap_or_else(|| "SM unavailable".into());
+            view.activity = format!(
+                "{busy}  ·  {devices} allocated  ·  inventory age at poll {}s",
+                at.elapsed().as_secs()
+            );
+        }
+        Ok(Update {
+            resources,
             jobs,
-            status,
-            overview,
+            views,
         })
     }
 }
 
-pub fn snapshot(hub: &Hub, cluster: Option<&str>) -> Result<Frame> {
-    Monitor::default().refresh(hub, cluster)
+pub fn snapshot(hub: &Hub) -> Result<Update> {
+    Monitor::default().refresh(hub)
 }
 
 pub struct Poller {
-    pub frames: Receiver<Result<Frame>>,
+    pub frames: Receiver<Result<Update>>,
     pub intervals: mpsc::Sender<Duration>,
 }
 
@@ -321,14 +318,14 @@ fn wait_for_poll(changes: &Receiver<Duration>, interval: &mut Duration, failures
     }
 }
 
-pub fn start(hub: Hub, cluster: Option<String>, mut interval: Duration) -> Poller {
+pub fn start(hub: Hub, mut interval: Duration) -> Poller {
     let (tx, frames) = mpsc::sync_channel(1);
     let (intervals, changes) = mpsc::channel();
     thread::spawn(move || {
         let mut monitor = Monitor::default();
         let mut failures = 0u32;
         loop {
-            let update = monitor.refresh(&hub, cluster.as_deref());
+            let update = monitor.refresh(&hub);
             failures = if update.is_ok() {
                 0
             } else {

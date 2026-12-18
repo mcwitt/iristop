@@ -10,6 +10,10 @@ pub enum Mode {
     List,
     Filter(String),
     Columns(usize),
+    Clusters {
+        choices: Vec<Option<String>>,
+        index: usize,
+    },
     Help,
     Detail(usize),
 }
@@ -30,14 +34,14 @@ pub struct App {
     pub hbm: bool,
     pub mem: bool,
     pub net: bool,
-    pub resources: VecDeque<crate::resources::Frame>,
     pub table: bool,
     pub capacity: bool,
     pub queue: bool,
     pub recent: bool,
     pub scope: Option<String>,
-    pub overview: crate::overview::Overview,
-    pub pending: VecDeque<Option<usize>>,
+    pub views: crate::overview::Views,
+    pub pending: VecDeque<HashMap<Option<String>, usize>>,
+    pub scoped_count: usize,
     pub overview_page: usize,
     pub overview_pages: usize,
     pub focus: bool,
@@ -45,7 +49,7 @@ pub struct App {
     pub detail_pages: usize,
     pub tree: bool,
     pub folded: HashSet<Key>,
-    pub history: VecDeque<HashMap<Key, [Option<f64>; 3]>>,
+    pub history: VecDeque<crate::resources::Frame>,
     pub page: usize,
     pub status: String,
     pub update_ms: u64,
@@ -75,13 +79,13 @@ impl App {
             hbm: true,
             mem: true,
             net: true,
-            resources: VecDeque::new(),
             table: true,
             capacity: true,
             queue: true,
             recent: false,
             scope: None,
-            overview: Default::default(),
+            views: Default::default(),
+            scoped_count: 0,
             pending: VecDeque::new(),
             overview_page: 0,
             overview_pages: 1,
@@ -127,43 +131,72 @@ impl App {
         self.rows.get(self.selected).map(|r| &self.jobs[r.0])
     }
 
-    pub fn record_resources(&mut self, frame: crate::resources::Frame) {
-        if self.resources.len() >= crate::trace::SAMPLES {
-            self.resources.pop_front();
-        }
-        self.resources.push_back(frame);
+    pub fn overview(&self) -> &crate::overview::Overview {
+        // A configured cluster can disappear or be absent from the first poll.
+        // Keep the scope with unavailable metrics until it reports again.
+        static EMPTY: std::sync::LazyLock<crate::overview::Overview> =
+            std::sync::LazyLock::new(Default::default);
+        self.views.get(&self.scope).unwrap_or(&EMPTY)
     }
 
-    pub fn set_overview(&mut self, overview: crate::overview::Overview) {
-        if overview.fetched.is_none() || self.overview.fetched != overview.fetched {
+    fn set_views(&mut self, views: crate::overview::Views) {
+        let fetched = views.get(&None).and_then(|v| v.fetched);
+        if fetched.is_none() || self.views.get(&None).and_then(|v| v.fetched) != fetched {
             if self.pending.len() >= crate::trace::SAMPLES {
                 self.pending.pop_front();
             }
-            self.pending.push_back(overview.pending_jobs());
+            self.pending.push_back(
+                views
+                    .iter()
+                    .filter_map(|(scope, view)| Some((scope.clone(), view.pending_jobs()?)))
+                    .collect(),
+            );
         }
-        self.overview = overview;
+        self.views = views;
     }
 
-    pub fn update(&mut self, mut jobs: Vec<Job>) {
+    fn open_clusters(&mut self) {
+        // Freeze the names while navigating so a refresh can't move Enter
+        // onto a different cluster. None sorts first and means all clusters.
+        let mut choices: std::collections::BTreeSet<_> = self.views.keys().cloned().collect();
+        choices.insert(None);
+        choices.insert(self.scope.clone());
+        choices.extend(self.jobs.iter().map(|j| Some(j.cluster.clone())));
+        let index = choices.iter().position(|c| c == &self.scope).unwrap_or(0);
+        self.mode = Mode::Clusters {
+            choices: choices.into_iter().collect(),
+            index,
+        };
+    }
+
+    pub fn update(&mut self, update: crate::data::Update) {
+        let crate::data::Update {
+            mut jobs,
+            resources,
+            views,
+        } = update;
+        self.set_views(views);
         crate::trace::advance(&mut self.jobs, &mut jobs);
         let key = self.current().map(Job::key);
         if self.history.len() >= crate::trace::SAMPLES {
             self.history.pop_front();
         }
-        self.history.push_back(
-            jobs.iter()
-                .map(|j| (j.key(), [j.cpu, j.sm, j.hbm]))
-                .collect(),
-        );
+        self.history.push_back(resources);
         self.jobs = jobs;
+        // A picker opened during startup should fill in on the first poll.
+        if self.history.len() == 1 && matches!(self.mode, Mode::Clusters { .. }) {
+            self.open_clusters();
+        }
         self.refresh(key);
     }
 
     fn refresh(&mut self, key: Option<Key>) {
         let jobs = &self.jobs;
         let mut indices: Vec<_> = (0..jobs.len())
-            .filter(|&i| columns::matches(&jobs[i], &self.filter))
+            .filter(|&i| self.scope.as_ref().is_none_or(|c| c == &jobs[i].cluster))
             .collect();
+        self.scoped_count = indices.len();
+        indices.retain(|&i| columns::matches(&jobs[i], &self.filter));
         indices.sort_by(|&a, &b| {
             self.sort
                 .compare(&jobs[a], &jobs[b], self.descending)
@@ -208,7 +241,12 @@ impl App {
     // Translate only in navigation contexts. Filter text must remain literal.
     fn navigation_key(&self, event: KeyEvent) -> K {
         use K::*;
-        if !self.vim_keys || !matches!(self.mode, Mode::List | Mode::Columns(_) | Mode::Detail(_)) {
+        if !self.vim_keys
+            || !matches!(
+                self.mode,
+                Mode::List | Mode::Columns(_) | Mode::Detail(_) | Mode::Clusters { .. }
+            )
+        {
             return event.code;
         }
         match event.code {
@@ -254,6 +292,31 @@ impl App {
                 self.selected = 0;
                 self.refresh(None);
                 return false;
+            }
+            Mode::Clusters { choices, index } => {
+                let last = choices.len() - 1;
+                match code {
+                    Up => *index = index.saturating_sub(1),
+                    Down => *index = (*index + 1).min(last),
+                    Home => *index = 0,
+                    End => *index = last,
+                    PageUp => *index = index.saturating_sub(10),
+                    PageDown => *index = (*index + 10).min(last),
+                    Enter => {
+                        if self.scope != choices[*index] {
+                            self.scope = choices[*index].clone();
+                            self.overview_page = 0;
+                            self.detail_page = 0;
+                            self.selected = 0;
+                        }
+                        self.mode = Mode::List;
+                    }
+                    Esc | Char('q' | 'c') => self.mode = Mode::List,
+                    _ => {}
+                }
+                if code != Enter {
+                    return false;
+                }
             }
             Mode::Columns(i) => match code {
                 Char('v') => self.vim_keys = !self.vim_keys,
@@ -302,6 +365,7 @@ impl App {
             Mode::Help => self.mode = Mode::List,
             Mode::List => match code {
                 Char('q') => return true,
+                Char('c') => self.open_clusters(),
                 Char('?' | 'h') | F(1) => self.mode = Mode::Help,
                 Char('o') | F(2) => self.mode = Mode::Columns(0),
                 Enter if key.is_some() => self.mode = Mode::Detail(0),

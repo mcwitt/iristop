@@ -37,8 +37,11 @@ pub struct Band {
     pub oldest: Option<i64>,
 }
 
+pub type Views = BTreeMap<Option<String>, Overview>;
+
 #[derive(Clone, Default)]
 pub struct Overview {
+    pub activity: String,
     pub capacity: Vec<Capacity>,
     pub capacity_incomplete: bool,
     pub pending: Option<Vec<Band>>,
@@ -64,13 +67,17 @@ impl Overview {
 
 // Each row represents one job. For a partially dispatched job, count only
 // outstanding tasks and measure the age of the oldest one still waiting.
-pub fn bands(rows: &[Wait], cluster: Option<&str>, recent: bool) -> Option<Vec<Band>> {
+fn bands<'a>(
+    rows: impl IntoIterator<Item = &'a Wait>,
+    cluster: Option<&str>,
+    recent: bool,
+) -> Option<Vec<Band>> {
     let kind = if recent { "recent" } else { "pending" };
     let mut groups: BTreeMap<String, Vec<&Wait>> = BTreeMap::new();
     let mut expected = BTreeMap::new();
     let mut seen = BTreeMap::new();
     for row in rows
-        .iter()
+        .into_iter()
         .filter(|r| cluster.is_none_or(|c| c == r.cluster))
     {
         if row.kind == "heartbeat" {
@@ -122,8 +129,40 @@ pub fn bands(rows: &[Wait], cluster: Option<&str>, recent: bool) -> Option<Vec<B
     Some(result)
 }
 
-pub fn demo(cluster: Option<&str>, tick: i64) -> Overview {
-    let mut out = Overview::default();
+// Recompute medians from individual jobs for each scope. An idle cluster
+// still contributes a heartbeat and therefore remains selectable.
+pub fn queue_views(rows: &[Wait]) -> Views {
+    let mut by_cluster: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for row in rows {
+        by_cluster.entry(&row.cluster).or_default().push(row);
+    }
+    fn queue<'a>(samples: impl Iterator<Item = &'a Wait> + Clone) -> Overview {
+        Overview {
+            pending: bands(samples.clone(), None, false),
+            recent: bands(samples, None, true),
+            ..Default::default()
+        }
+    }
+    let mut views = Views::from([(None, queue(rows.iter()))]);
+    for (name, samples) in by_cluster {
+        views.insert(Some(name.clone()), queue(samples.iter().copied()));
+    }
+    views
+}
+
+pub fn add_capacity(views: &mut Views, capacity: Vec<Capacity>) {
+    for c in &capacity {
+        views
+            .entry(Some(c.cluster.clone()))
+            .or_default()
+            .capacity
+            .push(c.clone());
+    }
+    views.entry(None).or_default().capacity = capacity;
+}
+
+pub fn demo(tick: i64) -> Views {
+    let mut capacity = vec![];
     let mut rows = vec![];
     let wave = tick.div_euclid(7);
     for (i, (name, free, total, sm, hbm)) in [
@@ -134,10 +173,7 @@ pub fn demo(cluster: Option<&str>, tick: i64) -> Overview {
     .into_iter()
     .enumerate()
     {
-        if cluster.is_some_and(|c| c != name) {
-            continue;
-        }
-        out.capacity.push(Capacity {
+        capacity.push(Capacity {
             cluster: name.into(),
             slots: Some(Slots { free, total }),
             sm: Some(sm + 4. * (tick as f64 / 7. + i as f64).sin()),
@@ -184,10 +220,10 @@ pub fn demo(cluster: Option<&str>, tick: i64) -> Overview {
             gpus: None,
         });
     }
-    out.pending = bands(&rows, cluster, false);
-    out.recent = bands(&rows, cluster, true);
-    out.handoff = cluster.is_none().then_some(2);
-    out
+    let mut views = queue_views(&rows);
+    add_capacity(&mut views, capacity);
+    views.entry(None).or_default().handoff = Some(2);
+    views
 }
 
 #[cfg(test)]

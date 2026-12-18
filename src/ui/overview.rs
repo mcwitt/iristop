@@ -24,14 +24,14 @@ fn pct(t: &Theme, x: Option<f64>) -> Span<'static> {
 
 fn bands(app: &App) -> Option<&[Band]> {
     if app.recent {
-        app.overview.recent.as_deref()
+        app.overview().recent.as_deref()
     } else {
-        app.overview.pending.as_deref()
+        app.overview().pending.as_deref()
     }
 }
 
 fn capacity(app: &App, t: &Theme, w: usize, rows: usize, page: usize) -> Vec<Line<'static>> {
-    let data = &app.overview.capacity;
+    let data = &app.overview().capacity;
     let w = w.saturating_sub(1);
     let name = data
         .iter()
@@ -134,12 +134,12 @@ fn queue(app: &App, t: &Theme, w: usize, rows: usize, page: usize) -> Vec<Line<'
 fn footer(app: &App, t: &Theme, w: usize, is_capacity: bool) -> Line<'static> {
     if is_capacity {
         let summary = app
-            .overview
+            .overview()
             .slots()
             .map(|s| format!(" Free  {} / {} GPUs", s.free, s.total))
             .unwrap_or_else(|| " Free  —".into());
-        let partial = if app.overview.capacity_incomplete
-            || app.overview.capacity.iter().any(|c| c.slots.is_none())
+        let partial = if app.overview().capacity_incomplete
+            || app.overview().capacity.iter().any(|c| c.slots.is_none())
         {
             " · partial"
         } else {
@@ -150,14 +150,14 @@ fn footer(app: &App, t: &Theme, w: usize, is_capacity: bool) -> Line<'static> {
             .bold();
     }
     let n = app
-        .overview
+        .overview()
         .pending_jobs()
         .map(|x| x.to_string())
         .unwrap_or_else(|| "—".into());
     let handoff = if app.scope.is_none() {
         format!(
             "  Handoff {}",
-            app.overview
+            app.overview()
                 .handoff
                 .map(|x| x.to_string())
                 .unwrap_or_else(|| "—".into())
@@ -170,8 +170,9 @@ fn footer(app: &App, t: &Theme, w: usize, is_capacity: bool) -> Line<'static> {
     let values = app
         .pending
         .iter()
-        .skip(app.pending.len().saturating_sub(avail));
-    let max = values.clone().flatten().max().copied().unwrap_or(1).max(1);
+        .skip(app.pending.len().saturating_sub(avail))
+        .map(|sample| sample.get(&app.scope).copied());
+    let max = values.clone().flatten().max().unwrap_or(1).max(1);
     let mut spans = vec![
         Span::raw(label),
         Span::raw(" ".repeat(avail.saturating_sub(app.pending.len()))),
@@ -191,7 +192,7 @@ pub(super) fn height(app: &App, area: Rect, room: u16, graphs: u16) -> u16 {
     let panels = if area.width < 78 { n } else { 1 };
     let spare = room.saturating_sub(3 * graphs);
     let max_rows = (if app.capacity {
-        app.overview.capacity.len()
+        app.overview().capacity.len()
     } else {
         0
     })
@@ -233,7 +234,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let rows = areas[0].height.saturating_sub(4).max(1) as usize;
     let pages = |n: usize| n.div_ceil(rows).max(1);
     let counts = [
-        app.overview.capacity.len(),
+        app.overview().capacity.len(),
         bands(app).map_or(0, <[Band]>::len),
     ];
     let enabled = [app.capacity, app.queue];
@@ -275,7 +276,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         let page = app.overview_page.min(pages(counts[i]) - 1);
         let suffix = if counts[i] > rows {
             format!(" · , . {}/{}", page + 1, pages(counts[i]))
-        } else if let Some(at) = app.overview.fetched {
+        } else if let Some(at) = app.overview().fetched {
             format!(" · age {}s", at.elapsed().as_secs())
         } else {
             String::new()

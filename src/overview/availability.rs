@@ -85,6 +85,10 @@ pub struct Peers {
 }
 
 impl Peers {
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.peers.iter().map(|p| p.peer_id.as_str())
+    }
+
     pub fn add_hub(&mut self, name: &str, local: Peer) {
         self.peers.push(Peer {
             peer_id: name.into(),

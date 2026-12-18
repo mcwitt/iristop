@@ -110,13 +110,13 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     }
     let key = app.current().filter(|_| app.focus).map(|j| j.key());
     let history: Vec<_> = app
-        .resources
+        .history
         .iter()
         .map(|frame| {
             if app.focus && key.is_none() {
                 Totals::default()
             } else {
-                frame.get(key.as_ref())
+                frame.get(key.as_ref(), app.scope.as_deref())
             }
         })
         .collect();
