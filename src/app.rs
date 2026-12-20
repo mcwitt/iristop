@@ -1,6 +1,7 @@
 use crate::{
     columns::{self, ALL, Column},
     data::{Job, Key},
+    panel::Panel,
 };
 use crossterm::event::{KeyCode as K, KeyEvent, KeyModifiers};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -8,14 +9,54 @@ use std::collections::{HashMap, HashSet, VecDeque};
 #[derive(PartialEq, Debug)]
 pub enum Mode {
     List,
-    Filter(String),
+    Filter {
+        previous: String,
+        selection: Option<Key>,
+    },
     Columns(usize),
     Clusters {
         choices: Vec<Option<String>>,
         index: usize,
     },
-    Help,
+    Help(usize),
     Detail(usize),
+}
+
+// Shared by the list and all scrollable overlays.
+fn navigate(code: K, index: &mut usize, len: usize, step: usize) {
+    use K::*;
+    let last = len.saturating_sub(1);
+    *index = match code {
+        Up => index.saturating_sub(1),
+        Down => index.saturating_add(1).min(last),
+        PageUp => index.saturating_sub(step),
+        PageDown => index.saturating_add(step).min(last),
+        Home => 0,
+        End => last,
+        _ => *index,
+    };
+}
+
+pub struct Pages {
+    pub index: usize,
+    pub count: usize,
+}
+
+impl Default for Pages {
+    fn default() -> Self {
+        Self { index: 0, count: 1 }
+    }
+}
+
+impl Pages {
+    pub fn resize(&mut self, count: usize) {
+        self.count = count.max(1);
+        self.index = self.index.min(self.count - 1);
+    }
+
+    fn step(&mut self, forward: bool) {
+        self.index = (self.index + if forward { 1 } else { self.count - 1 }) % self.count;
+    }
 }
 
 pub struct App {
@@ -29,29 +70,21 @@ pub struct App {
     pub selected: usize,
     pub mode: Mode,
     pub vim_keys: bool,
-    pub cpu: bool,
-    pub sm: bool,
-    pub hbm: bool,
-    pub mem: bool,
-    pub net: bool,
-    pub table: bool,
-    pub capacity: bool,
-    pub queue: bool,
+    pub panels: HashSet<Panel>,
     pub recent: bool,
     pub scope: Option<String>,
     pub views: crate::overview::Views,
     pub pending: VecDeque<HashMap<Option<String>, usize>>,
     pub scoped_count: usize,
-    pub overview_page: usize,
-    pub overview_pages: usize,
+    pub summary_pages: Pages,
     pub focus: bool,
     pub overview_mode: crate::config::OverviewMode,
-    pub detail_page: usize,
-    pub detail_pages: usize,
+    pub graph_pages: Pages,
     pub tree: bool,
     pub folded: HashSet<Key>,
     pub history: VecDeque<crate::resources::Frame>,
-    pub page: usize,
+    pub job_rows: usize,
+    pub overlay_rows: usize,
     pub status: String,
     pub update_ms: u64,
     pub demo: bool,
@@ -75,29 +108,21 @@ impl App {
             selected: 0,
             mode: Mode::List,
             vim_keys: true,
-            cpu: true,
-            sm: true,
-            hbm: true,
-            mem: true,
-            net: true,
-            table: true,
-            capacity: true,
-            queue: true,
+            panels: Panel::ALL.into_iter().collect(),
             recent: false,
             scope: None,
             views: Default::default(),
             scoped_count: 0,
             pending: VecDeque::new(),
-            overview_page: 0,
-            overview_pages: 1,
+            summary_pages: Pages::default(),
             focus: false,
             overview_mode: Default::default(),
-            detail_page: 0,
-            detail_pages: 1,
+            graph_pages: Pages::default(),
             tree: false,
             folded: HashSet::new(),
             history: VecDeque::new(),
-            page: 10,
+            job_rows: 10,
+            overlay_rows: 10,
             update_ms: 15_000,
             demo: false,
             status: "Connecting to Iris…".into(),
@@ -127,6 +152,10 @@ impl App {
             .get(&col)
             .copied()
             .unwrap_or_else(|| col.width())
+    }
+
+    pub fn shows(&self, panel: Panel) -> bool {
+        self.panels.contains(&panel)
     }
 
     pub fn cluster_graphs(&self) -> bool {
@@ -252,20 +281,31 @@ impl App {
         } else {
             self.rows.extend(indices.into_iter().map(|i| (i, 0)))
         }
-        self.selected = key
-            .and_then(|id| self.rows.iter().position(|r| jobs[r.0].key() == id))
-            .unwrap_or(self.selected.min(self.rows.len().saturating_sub(1)));
+        let selected = key.and_then(|id| {
+            self.rows.iter().position(|r| {
+                let job = &jobs[r.0];
+                job.cluster == id.0 && job.id == id.1 && job.submitted == id.2
+            })
+        });
+        if selected.is_none() {
+            if self.focus {
+                self.graph_pages.index = 0;
+            }
+            if matches!(self.mode, Mode::Detail(_)) {
+                self.mode = Mode::List;
+            }
+        }
+        self.selected = selected.unwrap_or(self.selected.min(self.rows.len().saturating_sub(1)));
     }
 
-    // Translate only in navigation contexts. Filter text must remain literal.
+    fn refresh_rows(&mut self) {
+        self.refresh(self.current().map(Job::key));
+    }
+
+    // Filter text must remain literal.
     fn navigation_key(&self, event: KeyEvent) -> K {
         use K::*;
-        if !self.vim_keys
-            || !matches!(
-                self.mode,
-                Mode::List | Mode::Columns(_) | Mode::Detail(_) | Mode::Clusters { .. }
-            )
-        {
+        if !self.vim_keys || matches!(self.mode, Mode::Filter { .. }) {
             return event.code;
         }
         match event.code {
@@ -292,57 +332,52 @@ impl App {
             return false;
         }
         let code = self.navigation_key(event);
-        let key = self.current().map(Job::key);
+        let sort = self.sort;
         match &mut self.mode {
-            Mode::Filter(previous) => {
+            Mode::Filter {
+                previous,
+                selection,
+            } => {
                 match code {
                     Esc => {
-                        self.filter = previous.clone();
-                        self.mode = Mode::List
+                        self.filter = std::mem::take(previous);
+                        let restore = selection.take();
+                        self.mode = Mode::List;
+                        self.refresh(restore);
+                        return false;
                     }
-                    Enter | Down => self.mode = Mode::List,
+                    Enter | Down => {
+                        self.mode = Mode::List;
+                        return false;
+                    }
                     Backspace => {
                         self.filter.pop();
                     }
                     Char(c) => self.filter.push(c),
                     Delete => self.filter.clear(),
-                    _ => {}
+                    _ => return false,
                 }
                 self.selected = 0;
                 self.refresh(None);
-                return false;
             }
-            Mode::Clusters { choices, index } => {
-                let last = choices.len() - 1;
-                match code {
-                    Up => *index = index.saturating_sub(1),
-                    Down => *index = (*index + 1).min(last),
-                    Home => *index = 0,
-                    End => *index = last,
-                    PageUp => *index = index.saturating_sub(10),
-                    PageDown => *index = (*index + 10).min(last),
-                    Enter => {
-                        if self.scope != choices[*index] {
-                            self.scope = choices[*index].clone();
-                            self.overview_page = 0;
-                            self.detail_page = 0;
-                            self.selected = 0;
-                        }
-                        self.mode = Mode::List;
+            Mode::Clusters { choices, index } => match code {
+                Enter => {
+                    let next = choices[*index].clone();
+                    self.mode = Mode::List;
+                    if self.scope != next {
+                        let selected = self.current().map(Job::key);
+                        self.scope = next;
+                        self.summary_pages.index = 0;
+                        self.graph_pages.index = 0;
+                        self.selected = 0;
+                        self.refresh(selected);
                     }
-                    Esc | Char('q' | 'c') => self.mode = Mode::List,
-                    _ => {}
                 }
-                if code != Enter {
-                    return false;
-                }
-            }
+                Esc | Char('q' | 'c') => self.mode = Mode::List,
+                _ => navigate(code, index, choices.len(), self.overlay_rows),
+            },
             Mode::Columns(i) => match code {
                 Char('v') => self.vim_keys = !self.vim_keys,
-                Up => *i = i.saturating_sub(1),
-                Down => *i = (*i + 1).min(ALL.len() - 1),
-                Home => *i = 0,
-                End => *i = ALL.len() - 1,
                 Left | Right => {
                     let col = ALL[*i];
                     let width = self.widths.entry(col).or_insert_with(|| col.width());
@@ -370,31 +405,39 @@ impl App {
                     self.mode = Mode::List;
                 }
                 Esc | Char('q' | 'o') | F(2) => self.mode = Mode::List,
-                _ => {}
+                _ => navigate(code, i, ALL.len(), self.overlay_rows),
             },
             Mode::Detail(i) => match code {
-                Down => *i = (*i + 1).min(ALL.len() - 1),
-                Up => *i = i.saturating_sub(1),
-                PageDown => *i = (*i + 10).min(ALL.len() - 1),
-                PageUp => *i = i.saturating_sub(10),
-                Home => *i = 0,
-                End => *i = ALL.len() - 1,
+                Esc | Enter | Char('q') => self.mode = Mode::List,
+                _ => navigate(code, i, ALL.len(), self.overlay_rows),
+            },
+            Mode::Help(offset) => match code {
+                Up | Down | Home | End | PageDown | PageUp => {
+                    navigate(code, offset, usize::MAX, self.overlay_rows)
+                }
                 _ => self.mode = Mode::List,
             },
-            Mode::Help => self.mode = Mode::List,
             Mode::List => match code {
                 Char('q') => return true,
                 Char('c') => self.open_clusters(),
-                Char('?' | 'h') | F(1) => self.mode = Mode::Help,
+                Char('?' | 'h') | F(1) => self.mode = Mode::Help(0),
                 Char('o') | F(2) => self.mode = Mode::Columns(0),
-                Enter if key.is_some() => self.mode = Mode::Detail(0),
-                Char('f' | '/') => self.mode = Mode::Filter(self.filter.clone()),
-                Delete | Esc => self.filter.clear(),
-                Char('+' | '=' | '-') => {
-                    self.adjust_interval(code != Char('-'));
-                    return false;
+                Enter if self.current().is_some() => self.mode = Mode::Detail(0),
+                Char('f' | '/') => {
+                    self.mode = Mode::Filter {
+                        previous: self.filter.clone(),
+                        selection: self.current().map(Job::key),
+                    }
                 }
-                Char('r') => self.descending = !self.descending,
+                Delete | Esc if !self.filter.is_empty() => {
+                    self.filter.clear();
+                    self.refresh_rows();
+                }
+                Char('+' | '=' | '-') => self.adjust_interval(code != Char('-')),
+                Char('r') => {
+                    self.descending = !self.descending;
+                    self.refresh_rows();
+                }
                 Left | Right => {
                     let n = self.columns.len();
                     let i = self
@@ -404,64 +447,51 @@ impl App {
                         .unwrap_or_default();
                     self.sort = self.columns[(i + if code == Left { n - 1 } else { 1 }) % n];
                 }
-                Char('1') => self.cpu = !self.cpu,
-                Char('2') => self.mem = !self.mem,
-                Char('3') => self.net = !self.net,
-                Char('6') => self.hbm = !self.hbm,
-                Char('5') => self.sm = !self.sm,
-                Char('4') => self.table = !self.table,
-                Char('7') => self.capacity = !self.capacity,
-                Char('8') => self.queue = !self.queue,
-                Char('w') if self.queue => {
+                Char(c) if c.is_ascii_digit() => {
+                    if let Some(panel) = Panel::from_key(c)
+                        && !self.panels.remove(&panel)
+                    {
+                        self.panels.insert(panel);
+                    }
+                }
+                Char('w') if self.panels.contains(&Panel::Queue) => {
                     self.recent = !self.recent;
-                    self.overview_page = 0;
+                    self.summary_pages.index = 0;
                 }
-                Char('.') => self.overview_page = (self.overview_page + 1) % self.overview_pages,
-                Char(',') => {
-                    self.overview_page =
-                        (self.overview_page + self.overview_pages - 1) % self.overview_pages
-                }
+                Char(',' | '.') => self.summary_pages.step(code == Char('.')),
+                Char('[' | ']') => self.graph_pages.step(code == Char(']')),
                 Char('F') => {
                     self.focus = !self.focus;
-                    self.detail_page = 0;
+                    self.graph_pages.index = 0;
                 }
-                Char(']') => self.detail_page = (self.detail_page + 1) % self.detail_pages,
-                Char('[') => {
-                    self.detail_page =
-                        (self.detail_page + self.detail_pages - 1) % self.detail_pages
+                Char('e') => {
+                    self.tree = !self.tree;
+                    self.refresh_rows();
                 }
-                Char('e') => self.tree = !self.tree,
                 Char(' ') if self.tree => {
-                    if let Some(id) = &key
-                        && !self.folded.remove(id)
+                    if let Some(id) = self.current().map(Job::key)
+                        && !self.folded.remove(&id)
                         && self
                             .rows
                             .get(self.selected + 1)
                             .is_some_and(|row| row.1 > self.rows[self.selected].1)
                     {
-                        self.folded.insert(id.clone());
+                        self.folded.insert(id);
                     }
+                    self.refresh_rows();
                 }
-                code => {
-                    let end = self.rows.len().saturating_sub(1);
+                _ => {
                     let before = self.selected;
-                    self.selected = match code {
-                        Up => self.selected.saturating_sub(1),
-                        Down => (self.selected + 1).min(end),
-                        PageDown => (self.selected + self.page).min(end),
-                        PageUp => self.selected.saturating_sub(self.page),
-                        Home => 0,
-                        End => end,
-                        _ => self.selected,
-                    };
+                    navigate(code, &mut self.selected, self.rows.len(), self.job_rows);
                     if self.focus && self.selected != before {
-                        self.detail_page = 0;
+                        self.graph_pages.index = 0;
                     }
-                    return false;
                 }
             },
         }
-        self.refresh(key);
+        if sort != self.sort {
+            self.refresh_rows();
+        }
         false
     }
 }

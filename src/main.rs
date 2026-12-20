@@ -4,6 +4,7 @@ mod config;
 mod data;
 mod live;
 mod overview;
+mod panel;
 mod resources;
 mod theme;
 mod trace;
@@ -313,8 +314,76 @@ mod tests {
         press(&mut app, Down);
         assert_eq!(app.selected, 1);
         press(&mut app, Char('h'));
-        assert_eq!(app.mode, app::Mode::Help);
+        assert_eq!(app.mode, app::Mode::Help(0));
     }
+    #[test]
+    fn hidden_panels_and_focus_have_a_way_back() {
+        let mut app = app();
+        let theme = Theme::default();
+        for c in "12356".chars() {
+            press(&mut app, Char(c));
+        }
+        press(&mut app, Char('F'));
+        let view = snapshot(&mut app, &theme, 120, 24).unwrap();
+        assert!(view.contains("for job metrics") && view.contains("pretrain"));
+        for c in "478".chars() {
+            press(&mut app, Char(c));
+        }
+        assert!(
+            snapshot(&mut app, &theme, 80, 24)
+                .unwrap()
+                .contains("1–8 to show")
+        );
+        for c in '1'..='8' {
+            press(&mut app, Char(c));
+            let view = snapshot(&mut app, &theme, 120, 36).unwrap();
+            assert_eq!(view.matches('╭').count(), 1);
+            assert!(view.contains(&format!("╭ {c} ")));
+            press(&mut app, Char(c));
+        }
+    }
+
+    #[test]
+    fn cancel_filter_restores_selection_even_after_refresh() {
+        let mut app = app();
+        press(&mut app, Down);
+        let selected = app.current().unwrap().key();
+        for c in "/gpus>9999".chars() {
+            press(&mut app, Char(c));
+        }
+        assert!(app.rows.is_empty());
+        demo_tick(&mut app, &data::demo().unwrap(), 1);
+        press(&mut app, Esc);
+        assert_eq!(app.current().unwrap().key(), selected);
+    }
+
+    #[test]
+    fn popups_share_navigation_and_help_scrolls_on_short_screens() {
+        let mut app = app();
+        let theme = Theme::default();
+        for (vim, keys) in [(true, "j/k"), (false, "↑/↓")] {
+            app.vim_keys = vim;
+            for code in [Char('c'), Enter, F(1)] {
+                press(&mut app, code);
+                let view = snapshot(&mut app, &theme, 80, 10).unwrap();
+                assert!(view.contains(keys));
+                if code == F(1) {
+                    assert!(!view.contains("Quit"));
+                    press(&mut app, if vim { Char('G') } else { End });
+                    assert!(snapshot(&mut app, &theme, 80, 10).unwrap().contains("Quit"));
+                }
+                press(&mut app, Esc);
+            }
+            press(&mut app, Char('o'));
+            snapshot(&mut app, &theme, 80, 10).unwrap();
+            press(&mut app, PageDown);
+            assert_eq!(app.mode, app::Mode::Columns(8));
+            press(&mut app, PageUp);
+            assert_eq!(app.mode, app::Mode::Columns(0));
+            press(&mut app, Esc);
+        }
+    }
+
     #[test]
     fn selection_follows_identity_through_refresh_and_sort() {
         let mut app = app();
@@ -399,7 +468,7 @@ mod tests {
         let view = snapshot(&mut app, &theme, 136, 68).unwrap();
         assert!(view.contains("NVLink per GPU") && view.contains("↓ RX  ↑ TX"));
         let mut pages = view.clone();
-        for _ in 1..app.detail_pages {
+        for _ in 1..app.graph_pages.count {
             press(&mut app, Char(']'));
             pages.push_str(&snapshot(&mut app, &theme, 136, 68).unwrap());
         }
@@ -410,20 +479,47 @@ mod tests {
                 .lines()
                 .any(|line| line.contains("07.2") && line.matches("0B/s").count() == 2)
         );
-        app.detail_page = 0;
+        app.graph_pages.index = 0;
         assert!(view.contains("2 Memory · job hosts") && view.contains("3 Network · job hosts"));
         let compact = snapshot(&mut app, &theme, 80, 24).unwrap();
         assert!(!compact.contains("09.5"));
         press(&mut app, Char('['));
         assert!(snapshot(&mut app, &theme, 80, 24).unwrap().contains("09.5"));
         press(&mut app, Char(']'));
-        assert_eq!(app.detail_page, 0);
+        assert_eq!(app.graph_pages.index, 0);
         press(&mut app, Char('F'));
         assert!(
             !snapshot(&mut app, &theme, 136, 42)
                 .unwrap()
                 .contains("07.2")
         );
+    }
+
+    #[test]
+    fn nvlink_grid_shares_the_network_border() {
+        let mut app = app();
+        let theme = Theme::default();
+        press(&mut app, Char('F'));
+        for (width, height) in [(30, 22), (80, 24), (100, 30), (136, 68)] {
+            let view = snapshot(&mut app, &theme, width, height).unwrap();
+            let network = view
+                .split_once("╭ 3 Network")
+                .unwrap()
+                .1
+                .split_once('╰')
+                .unwrap()
+                .0;
+            assert!(network.contains("NIC") && network.contains("NVLink per GPU"));
+            assert!(network.contains("00.0"));
+            assert!(!network.contains('╭'));
+            assert_eq!(view.matches("NVLink per GPU").count(), 1);
+            if height >= 30 {
+                assert!(view.contains("2 Memory"));
+            }
+        }
+        press(&mut app, Char('F'));
+        let overview = snapshot(&mut app, &theme, 136, 38).unwrap();
+        assert!(overview.contains("3 Network") && !overview.contains("NVLink per GPU"));
     }
 
     #[test]
@@ -435,7 +531,7 @@ mod tests {
         }
         let view = snapshot(&mut app, &theme, 136, 30).unwrap();
         assert!(view.contains("NVLink per GPU") && view.contains("00.0"));
-        assert!(app.detail_pages > 1);
+        assert!(app.graph_pages.count > 1);
         press(&mut app, Char('['));
         assert!(
             snapshot(&mut app, &theme, 136, 30)
@@ -445,7 +541,7 @@ mod tests {
         press(&mut app, Down);
         let view = snapshot(&mut app, &theme, 136, 30).unwrap();
         assert!(view.contains("NVLink per GPU") && !view.contains("09.5"));
-        assert_eq!(app.detail_page, 0);
+        assert_eq!(app.graph_pages.index, 0);
         for (w, h) in [(30, 11), (36, 18), (92, 16), (120, 20)] {
             assert_eq!(
                 snapshot(&mut app, &theme, w, h).unwrap().lines().count(),
@@ -472,9 +568,9 @@ mod tests {
                 let hints = view.lines().last().unwrap();
                 assert!(hints.contains(movement) && hints.contains(help));
                 assert!(hints.contains(if focus { "F overview" } else { "F focus" }));
-                assert_eq!(hints.contains("[ ] pages"), focus || app.detail_pages > 1);
+                assert_eq!(hints.contains("[ ] pages"), app.graph_pages.count > 1);
                 press(&mut app, Char(if vim { 'H' } else { 'h' }));
-                assert_eq!(app.mode, app::Mode::Help);
+                assert_eq!(app.mode, app::Mode::Help(0));
                 press(&mut app, Esc);
             }
         }
@@ -547,7 +643,7 @@ mod tests {
                 .contains("extra-6")
         );
         press(&mut app, Char(','));
-        assert_eq!(app.overview_page, 0);
+        assert_eq!(app.summary_pages.index, 0);
     }
 
     #[test]

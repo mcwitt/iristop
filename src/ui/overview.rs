@@ -185,29 +185,33 @@ fn footer(app: &App, t: &Theme, w: usize, is_capacity: bool) -> Line<'static> {
 // Reserve at least one graph row and the job header. On narrow terminals
 // stack the summaries when possible, otherwise show each as one compact line.
 pub(super) fn height(app: &App, area: Rect, room: u16, graphs: u16) -> u16 {
-    let n = app.capacity as u16 + app.queue as u16;
+    let n = app.shows(Panel::Capacity) as u16 + app.shows(Panel::Queue) as u16;
     if n == 0 {
         return 0;
     }
-    let panels = if area.width < 78 { n } else { 1 };
+    let panels = if area.width < PAIRED_WIDTH { n } else { 1 };
     let spare = room.saturating_sub(3 * graphs);
-    let max_rows = (if app.capacity {
+    let max_rows = (if app.shows(Panel::Capacity) {
         app.overview().capacity.len()
     } else {
         0
     })
-    .max(if app.queue {
+    .max(if app.shows(Panel::Queue) {
         bands(app).map_or(0, <[Band]>::len)
     } else {
         0
     });
-    let desired = if graphs == 0 && !app.table {
+    let desired = if graphs == 0 && !app.shows(Panel::Jobs) {
         max_rows.max(4)
     } else {
         max_rows.clamp(4, 8)
     };
     let desired = u16::try_from(desired + 4).unwrap_or(u16::MAX);
-    let available = spare.saturating_sub(if app.table && spare >= 10 { 2 } else { 0 });
+    let available = spare.saturating_sub(if app.shows(Panel::Jobs) && spare >= 10 {
+        2
+    } else {
+        0
+    });
     if available < 5 * panels {
         n.min(spare)
     } else {
@@ -216,14 +220,14 @@ pub(super) fn height(app: &App, area: Rect, room: u16, graphs: u16) -> u16 {
 }
 
 pub(super) fn draw(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
-    app.overview_pages = 1;
     if area.height == 0 {
+        app.summary_pages.resize(1);
         return;
     }
-    let both = app.capacity && app.queue;
+    let both = app.shows(Panel::Capacity) && app.shows(Panel::Queue);
     let compact = area.height < 5;
     let areas = if both {
-        if area.width < 78 || compact {
+        if area.width < PAIRED_WIDTH || compact {
             Layout::vertical([Constraint::Percentage(50); 2]).areas(area)
         } else {
             Layout::horizontal([Constraint::Percentage(50); 2]).areas(area)
@@ -237,27 +241,28 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         app.overview().capacity.len(),
         bands(app).map_or(0, <[Band]>::len),
     ];
-    let enabled = [app.capacity, app.queue];
-    if !compact {
-        for i in 0..2 {
-            if enabled[i] {
-                app.overview_pages = app.overview_pages.max(pages(counts[i]));
-            }
-        }
-    }
-    app.overview_page = app.overview_page.min(app.overview_pages - 1);
+    let enabled = [app.shows(Panel::Capacity), app.shows(Panel::Queue)];
+    let count = counts
+        .iter()
+        .zip(enabled)
+        .filter(|(_, show)| *show && !compact)
+        .map(|(&n, _)| pages(n))
+        .max()
+        .unwrap_or(1);
+    app.summary_pages.resize(count);
     for i in 0..2 {
         if !enabled[i] || areas[i].height == 0 {
             continue;
         }
         let cap = i == 0;
         let a = areas[i];
+        let which = if cap { Panel::Capacity } else { Panel::Queue };
         let title = if cap {
-            "7 Capacity"
+            which.to_string()
         } else if app.recent {
-            "8 Starts · 1h [w]"
+            format!("{} Starts · 1h [w]", which as u8)
         } else {
-            "8 Queue [w]"
+            format!("{which} [w]")
         };
         if compact {
             let mut line = if !cap && app.recent {
@@ -269,11 +274,11 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 footer(app, t, a.width.saturating_sub(4) as usize, cap)
             };
             line.spans
-                .insert(0, Span::raw(if cap { " 7 " } else { " 8 " }));
+                .insert(0, Span::raw(format!(" {} ", which as u8)));
             f.render_widget(line, a);
             continue;
         }
-        let page = app.overview_page.min(pages(counts[i]) - 1);
+        let page = app.summary_pages.index.min(pages(counts[i]) - 1);
         let suffix = if counts[i] > rows {
             format!(" · , . {}/{}", page + 1, pages(counts[i]))
         } else if let Some(at) = app.overview().fetched {

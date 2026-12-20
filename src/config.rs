@@ -2,9 +2,10 @@ use crate::{
     Args,
     app::App,
     columns::{Column, DEFAULT},
+    panel::Panel,
     theme::Theme,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -52,7 +53,7 @@ impl Default for Settings {
             vim_keys: None,
             color_theme: PathBuf::new(),
             theme_background: true,
-            shown_boxes: "cpu gpu0 gpu1 mem net capacity queue proc".into(),
+            shown_boxes: Panel::ALL.map(|p| p.names()[0]).join(" "),
             overview_mode: OverviewMode::default(),
             proc_sorting: None,
             proc_reversed: false,
@@ -199,36 +200,16 @@ impl Settings {
             app.widths.insert(col, width);
         }
         app.scope = self.cluster.clone();
-        app.capacity = false;
-        app.queue = false;
-        app.cpu = false;
-        app.sm = false;
-        app.hbm = false;
-        app.mem = false;
-        app.net = false;
-        app.table = false;
+        app.panels.clear();
         for name in self.shown_boxes.split_whitespace() {
-            match name {
-                "cpu" => app.cpu = true,
-                "gpu1" | "hbm" => app.hbm = true,
-                "mem" => app.mem = true,
-                "net" => app.net = true,
-                "sm" | "gpu0" => app.sm = true,
-                "jobs" | "proc" => app.table = true,
-                "capacity" => app.capacity = true,
-                "queue" => app.queue = true,
-                _ => bail!("unknown box {name} in shown_boxes"),
-            }
+            let panel = Panel::ALL
+                .into_iter()
+                .find(|p| p.names().contains(&name))
+                .with_context(|| format!("unknown box {name} in shown_boxes"))?;
+            app.panels.insert(panel);
         }
         ensure!(
-            app.cpu
-                || app.sm
-                || app.hbm
-                || app.mem
-                || app.net
-                || app.table
-                || app.capacity
-                || app.queue,
+            !app.panels.is_empty(),
             "shown_boxes must include at least one box"
         );
         Ok(app)
@@ -334,12 +315,18 @@ mod tests {
         cfg.apply_args(&args).unwrap();
         let app = cfg.app().unwrap();
         assert_eq!(cfg.cluster, None);
-        assert!(!app.queue && !app.capacity);
+        assert!(!app.shows(Panel::Queue) && !app.shows(Panel::Capacity));
         assert_eq!(cfg.update_ms, 12000);
         assert_eq!(app.update_ms, 12000);
         assert_eq!(app.width(Column::Name), 27);
         assert_eq!(app.width(Column::User), 24);
-        assert!(!app.vim_keys && !app.cpu && app.sm && app.table && app.focus);
+        assert!(
+            !app.vim_keys
+                && !app.shows(Panel::Cpu)
+                && app.shows(Panel::Sm)
+                && app.shows(Panel::Jobs)
+                && app.focus
+        );
         assert!(app.tree && !app.descending && app.filter.is_empty());
         assert_eq!(app.sort, Column::User);
         let printed = toml::to_string_pretty(&cfg).unwrap();
@@ -349,22 +336,32 @@ mod tests {
     }
 
     #[test]
-    fn resource_panels_can_stand_alone() {
-        for (names, enabled) in [
-            ("mem", [true, false, false]),
-            ("net", [false, true, false]),
-            ("hbm", [false, false, true]),
-            ("gpu1 mem net", [true, true, true]),
-        ] {
-            let app = Settings {
-                shown_boxes: names.into(),
-                ..Settings::default()
+    fn panel_keys_and_configuration_names_agree() {
+        let all = Settings::default().app().unwrap();
+        assert_eq!(all.panels.len(), 8);
+        for (key, panel) in ('1'..='8').zip(Panel::ALL) {
+            assert_eq!(Panel::from_key(key), Some(panel));
+            assert!(panel.to_string().starts_with(key));
+            for name in panel.names() {
+                let app = Settings {
+                    shown_boxes: name.to_string(),
+                    ..Settings::default()
+                }
+                .app()
+                .unwrap();
+                assert_eq!(app.panels, HashSet::from([panel]));
             }
-            .app()
-            .unwrap();
-            assert_eq!([app.mem, app.net, app.hbm], enabled);
-            assert!(!app.table && !app.cpu && !app.sm && !app.queue && !app.capacity);
         }
+        let mixed = Settings {
+            shown_boxes: "gpu1 hbm mem net".into(),
+            ..Settings::default()
+        }
+        .app()
+        .unwrap();
+        assert_eq!(
+            mixed.panels,
+            HashSet::from([Panel::Memory, Panel::Network, Panel::Hbm])
+        );
     }
 
     #[test]

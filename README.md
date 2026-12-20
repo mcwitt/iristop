@@ -44,7 +44,7 @@ Both panels start visible. Press **7** or **8** to reclaim space for the heatmap
 
 **3 Network** separates physical network interfaces (**NIC**) from GPU interconnect traffic (**NVLink**). Down arrows show receive rates and up arrows show transmit rates, in bytes per second. Each summary row scales to its own visible peak. A missing rate shows `—`. An idle link with valid samples shows `0B/s`.
 
-For **per-GPU NVLink**, select a GPU job, enable Network with **3** if hidden, and press **F**. The grid shows each GPU’s total receive (↓) and transmit (↑) rates across its NVLinks. Both directions and all pages share a scale based on the highest rate in the displayed time window. Use **[** and **]** to page through GPUs. The labels match SM and HBM. The grid uses the same exclusive placement checks, so shared hosts can have totals without individual GPU rows.
+For **per-GPU NVLink**, select a GPU job, enable Network with **3** if hidden, and press **F**. The grid inside Network, below the host totals, shows each GPU’s total receive (↓) and transmit (↑) rates across its NVLinks. Both directions and all pages share a scale based on the highest rate in the displayed time window. Use **[** and **]** to page through GPUs. The labels match SM and HBM. The grid uses the same exclusive placement checks, so shared hosts can have totals without individual GPU rows.
 
 Both panels use the current cluster scope. Press **F** to see the selected job’s tasks and the hosts running them. Each physical host contributes once, including any other work on the same host. Panel **6 HBM** uses the stricter per-job GPU attribution rules described below.
 
@@ -87,7 +87,7 @@ user = 20
 
 - Omit `cluster` or use an empty string for all clusters. `update_ms` accepts 10,000 to 3,600,000 milliseconds. The CLI flag `--refresh` uses seconds.
 - Set `overview_mode = "jobs"` to show one CPU, SM and HBM history per visible job in overview. Both modes use the same selected-job grids in focus.
-- `shown_boxes` is a space-separated list of panels. Use `cpu` for CPU history, `gpu0` or `sm` for SM history, `gpu1` or `hbm` for HBM history, `mem` for memory and disk, `net` for network, `capacity` and `queue` for the summaries, and `proc` or `jobs` for the table. `focus` limits the heatmaps to the selected job and scopes physical readings to its hosts. Explicit `shown_boxes` lists keep their original selection.
+- `shown_boxes` is a space-separated list of panels. Use `cpu` for CPU history, `gpu0` or `sm` for SM history, `gpu1` or `hbm` for HBM history, `mem` for memory and disk, `net` for network, `capacity` and `queue` for the summaries, and `proc` or `jobs` for the table. `focus` limits the heatmaps to the selected job and scopes physical readings to its hosts. Each number toggles one panel. Focus changes the contents of visible panels and preserves your selection of panels.
 - `proc_sorting` takes an enabled column key. The fallback is `gpus` when enabled, otherwise the first column. `proc_reversed = true` changes descending order to ascending.
 - `color_theme = "stylix"` searches for `stylix.theme` in the user's `iristop/themes` and `btop/themes` directories, then `/etc/iristop/themes`. A full file path also works. Use `"Default"` for the built-in palette or omit the setting to use the installed theme. Set `theme_background = false` for the terminal background.
 
@@ -102,7 +102,7 @@ With Vim keys enabled, **j / k** move down / up, **h / l** cycle sort columns, a
 | c | Choose a cluster for all panels. Home then Enter restores All clusters. |
 | ↑ ↓, PgUp PgDn, Home End | Move the selection. A refresh keeps the same job selected when possible. |
 | ← → and r | Cycle the enabled sort columns and reverse the order. Missing values sort last. |
-| f or / | Edit the live filter. Enter or ↓ accepts, Esc cancels, Delete clears. Esc or Delete in the list clears the current filter, including a startup filter. Navigation letters are literal while typing. |
+| f or / | Edit the live filter. Enter or ↓ accepts, Esc restores the previous filter and selected job if it is still present. Delete clears the text. Esc or Delete in the list clears the current filter, including a startup filter. Navigation letters are literal while typing. |
 | o or F2 | Choose columns. Move with ↑ ↓, resize with ← →, toggle with Space, sort by a column with Enter, close with Esc. |
 | Enter | Inspect one job. Use ↑ ↓ or PgUp PgDn to scroll and Esc to close. |
 | e and Space | Toggle the parent/child job tree and fold or unfold a branch. Sorting applies within each group. |
@@ -114,7 +114,7 @@ With Vim keys enabled, **j / k** move down / up, **h / l** cycle sort columns, a
 | , and . | Previous and next summary page when rows overflow. |
 | F | Toggle focused task, GPU and host histories, including per-GPU NVLink when panel 3 is visible. |
 | [ and ] | Page through cluster histories or focused graphs. |
-| ? or F1 | Help |
+| ? or F1 | Open Help. Use the same navigation keys as the job list to scroll. Esc closes it. |
 | q or Ctrl+C | Quit from the list. Ctrl+C works in any mode. |
 
 The header shows the selected interval. Press `+` or `=` for less frequent updates and `-` for more frequent updates. Live steps are 10, 15, 30, 60, 120, 300, 600, 900, 1800 and 3600 seconds. The demo starts at one second and also offers two and five seconds. Changes apply to the current wait and leave existing samples intact. Each graph column represents one sample, so the time between columns can vary.
