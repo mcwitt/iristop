@@ -40,11 +40,11 @@ WITH ticks AS (
 SELECT j.cluster, j.kind, c.priority_band AS band, j.tasks,
        CASE WHEN c.accelerator_kind='gpu' THEN c.accelerators_per_task*j.tasks
             WHEN c.accelerators_per_task IS NOT NULL THEN 0 END AS gpus,
-       j.wait_ms
+       j.wait_ms, j.job_id
 FROM jobs j LEFT JOIN "iris.controller_db__job_config" c
   ON c.cluster=j.cluster AND c.root_job_id=j.root_job_id AND c.root_submitted_at_ms=j.root_submitted_at_ms
  AND c.job_id=j.job_id AND c.submitted_at_ms=j.submitted_at_ms AND c.ts >= now() - INTERVAL '37 days'
 UNION ALL
-SELECT cluster, 'heartbeat', NULL, pending, NULL, NULL
+SELECT cluster, 'heartbeat', NULL, pending, NULL, NULL, NULL
 FROM ticks WHERE ts=latest AND root_job_id=''
 LIMIT 50001

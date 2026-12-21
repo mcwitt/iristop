@@ -2,7 +2,7 @@
 pub mod availability;
 use crate::columns;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::{cmp::Reverse, collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Slots {
@@ -25,6 +25,7 @@ pub struct Capacity {
 pub struct Wait {
     cluster: String,
     kind: String,
+    job_id: Option<String>,
     band: Option<String>,
     tasks: i64,
     gpus: Option<i64>,
@@ -32,12 +33,83 @@ pub struct Wait {
 }
 
 #[derive(Clone, Debug)]
-pub struct Band {
-    pub name: String,
+pub struct QueueGroup {
+    pub band: String,
+    pub user: Option<String>,
     pub jobs: usize,
     pub gpus: Option<i64>,
     pub median: Option<i64>,
     pub oldest: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Grouping {
+    #[default]
+    Band,
+    UserBand,
+    Job,
+}
+
+impl Grouping {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Band => Self::UserBand,
+            Self::UserBand => Self::Job,
+            Self::Job => Self::Band,
+        }
+    }
+}
+
+pub struct QueuedJob {
+    pub user: String,
+    pub name: String,
+    pub cluster: String,
+    pub band: String,
+    pub gpus: Option<i64>,
+    pub wait_ms: Option<i64>,
+}
+
+impl From<&Wait> for QueuedJob {
+    fn from(row: &Wait) -> Self {
+        // Iris JobName is /user/root[/child...]. Keep the path so two
+        // children with the same leaf under different roots stay distinct.
+        let (user, name) = row
+            .job_id
+            .as_deref()
+            .and_then(|id| id.strip_prefix('/'))
+            .and_then(|path| path.split_once('/'))
+            .filter(|(user, name)| !user.is_empty() && !name.is_empty())
+            .unwrap_or(("—", "—"));
+        Self {
+            user: user.into(),
+            name: name.into(),
+            cluster: row.cluster.clone(),
+            band: row
+                .band
+                .as_deref()
+                .unwrap_or("unknown")
+                .trim_start_matches("PRIORITY_BAND_")
+                .to_lowercase(),
+            gpus: row.gpus,
+            wait_ms: row.wait_ms.filter(|v| *v >= 0),
+        }
+    }
+}
+
+pub struct Queue {
+    pub bands: Vec<QueueGroup>,
+    pub users: Vec<QueueGroup>,
+    pub jobs: Vec<QueuedJob>,
+}
+
+impl Queue {
+    pub fn len(&self, grouping: Grouping) -> usize {
+        match grouping {
+            Grouping::Band => self.bands.len(),
+            Grouping::UserBand => self.users.len(),
+            Grouping::Job => self.jobs.len(),
+        }
+    }
 }
 
 pub type Views = BTreeMap<Option<String>, Overview>;
@@ -47,8 +119,8 @@ pub struct Overview {
     pub activity: String,
     pub capacity: Vec<Capacity>,
     pub capacity_incomplete: bool,
-    pub pending: Option<Vec<Band>>,
-    pub recent: Option<Vec<Band>>,
+    pub pending: Option<Arc<Queue>>,
+    pub recent: Option<Arc<Queue>>,
     pub handoff: Option<usize>,
     pub fetched: Option<std::time::Instant>,
 }
@@ -86,19 +158,19 @@ impl Overview {
     }
 
     pub fn pending_jobs(&self) -> Option<usize> {
-        Some(self.pending.as_ref()?.iter().map(|b| b.jobs).sum())
+        Some(self.pending.as_ref()?.jobs.len())
     }
 }
 
 // Each row represents one job. For a partially dispatched job, count only
 // outstanding tasks and measure the age of the oldest one still waiting.
-fn bands<'a>(
+fn queue_snapshot<'a>(
     rows: impl IntoIterator<Item = &'a Wait>,
     cluster: Option<&str>,
     recent: bool,
-) -> Option<Vec<Band>> {
+) -> Option<Arc<Queue>> {
     let kind = if recent { "recent" } else { "pending" };
-    let mut groups: BTreeMap<String, Vec<&Wait>> = BTreeMap::new();
+    let mut jobs = Vec::new();
     let mut expected = BTreeMap::new();
     let mut seen = BTreeMap::new();
     for row in rows
@@ -110,13 +182,7 @@ fn bands<'a>(
         } else if row.kind == kind {
             let tasks = seen.entry(&row.cluster).or_insert(0_i64);
             *tasks = tasks.checked_add(row.tasks)?;
-            let name = row
-                .band
-                .as_deref()
-                .unwrap_or("unknown")
-                .trim_start_matches("PRIORITY_BAND_")
-                .to_lowercase();
-            groups.entry(name).or_default().push(row);
+            jobs.push(QueuedJob::from(row));
         }
     }
     // Never convert a missed heartbeat or incomplete join into an empty queue.
@@ -129,29 +195,52 @@ fn bands<'a>(
     {
         return None;
     }
+    // Wait duration is observable. Scheduler dispatch order is not.
+    jobs.sort_by(|a, b| {
+        b.wait_ms.cmp(&a.wait_ms).then_with(|| {
+            (&a.user, &a.name, &a.cluster, &a.band, a.gpus)
+                .cmp(&(&b.user, &b.name, &b.cluster, &b.band, b.gpus))
+        })
+    });
+    Some(Arc::new(Queue {
+        bands: summarize(&jobs, false),
+        users: summarize(&jobs, true),
+        jobs,
+    }))
+}
+
+// Each group inherits descending wait order, with unknown waits last.
+fn summarize(jobs: &[QueuedJob], by_user: bool) -> Vec<QueueGroup> {
+    let mut groups = BTreeMap::new();
+    for job in jobs {
+        let key = (job.band.as_str(), by_user.then_some(job.user.as_str()));
+        groups.entry(key).or_insert_with(Vec::new).push(job);
+    }
     let mut result = Vec::new();
-    for (name, jobs) in groups {
-        let mut ages: Vec<_> = jobs
-            .iter()
-            .filter_map(|j| j.wait_ms.filter(|v| *v >= 0))
-            .collect();
-        ages.sort_unstable();
-        let median = (ages.len() == jobs.len()).then(|| {
-            let mid = ages.len() / 2;
-            ages[mid].midpoint(ages[(ages.len() - 1) / 2])
-        });
-        result.push(Band {
-            name,
+    for ((band, user), jobs) in groups {
+        // A missing wait makes the group's wait statistics incomplete.
+        let last = jobs.len() - 1;
+        let median = if jobs[last].wait_ms.is_some() {
+            jobs[last / 2]
+                .wait_ms
+                .zip(jobs[jobs.len() / 2].wait_ms)
+                .map(|(a, b)| a.midpoint(b))
+        } else {
+            None
+        };
+        result.push(QueueGroup {
+            band: band.into(),
+            user: user.map(str::to_owned),
             jobs: jobs.len(),
             gpus: jobs
                 .iter()
                 .try_fold(0_i64, |total, j| total.checked_add(j.gpus?)),
             median,
-            oldest: median.and_then(|_| ages.last().copied()),
+            oldest: median.and(jobs[0].wait_ms),
         });
     }
-    result.sort_by_key(|b| std::cmp::Reverse(columns::priority(&b.name)));
-    Some(result)
+    result.sort_by_key(|g| (Reverse(columns::priority(&g.band)), Reverse(g.jobs)));
+    result
 }
 
 // Recompute medians from individual jobs for each scope. An idle cluster
@@ -163,8 +252,8 @@ pub fn queue_views(rows: &[Wait]) -> Views {
     }
     fn queue<'a>(samples: impl Iterator<Item = &'a Wait> + Clone) -> Overview {
         Overview {
-            pending: bands(samples.clone(), None, false),
-            recent: bands(samples, None, true),
+            pending: queue_snapshot(samples.clone(), None, false),
+            recent: queue_snapshot(samples, None, true),
             ..Default::default()
         }
     }
@@ -230,6 +319,13 @@ pub fn demo(tick: i64) -> Views {
                     rows.push(Wait {
                         cluster: name.into(),
                         kind: if recent { "recent" } else { "pending" }.into(),
+                        job_id: Some(format!(
+                            "/{}/{}-{}-{:02}",
+                            ["ada", "kai", "sol"][k % 3],
+                            ["train", "eval", "rollout", "index"][n],
+                            i + 1,
+                            k + 1
+                        )),
                         band: Some(band.into()),
                         tasks: 1,
                         gpus: Some([6, 2, 3][i]),
@@ -241,6 +337,7 @@ pub fn demo(tick: i64) -> Views {
         rows.push(Wait {
             cluster: name.into(),
             kind: "heartbeat".into(),
+            job_id: None,
             tasks: pending,
             band: None,
             wait_ms: None,
@@ -296,18 +393,61 @@ mod tests {
     #[test]
     fn weight_each_job_once_for_waits_but_sum_its_outstanding_gpu_requests() {
         let rows = sample();
-        let current = bands(&rows, None, false).unwrap();
-        let b = &current[0];
-        assert_eq!(b.name, "batch");
+        let current = queue_snapshot(&rows, None, false).unwrap();
+        let b = &current.bands[0];
+        assert_eq!(b.band, "batch");
         assert_eq!(
             (b.jobs, b.gpus, b.median, b.oldest),
             (2, Some(10), Some(160000), Some(300000))
         );
-        let starts = bands(&rows, Some("demo-amber"), true).unwrap();
-        assert_eq!(starts.len(), 1);
-        assert_eq!(starts[0].name, "interactive");
-        assert_eq!(starts[0].median, Some(5000));
-        assert_eq!(starts[0].gpus, Some(0));
+        let starts = queue_snapshot(&rows, Some("demo-amber"), true).unwrap();
+        assert_eq!(starts.bands.len(), 1);
+        assert_eq!(starts.bands[0].band, "interactive");
+        assert_eq!(starts.bands[0].median, Some(5000));
+        assert_eq!(starts.bands[0].gpus, Some(0));
+    }
+
+    #[test]
+    fn queue_groups_preserve_submissions_paths_and_unknown_waits() {
+        let mut rows = sample();
+        let queue = queue_snapshot(&rows, None, false).unwrap();
+        assert_eq!(queue.users.len(), 2);
+        assert_eq!(queue.jobs[0].user, "kai");
+        assert_eq!(queue.jobs[0].wait_ms, Some(300000));
+        assert_eq!(queue.jobs[1].name, "train/eval");
+        rows[1].job_id = rows[0].job_id.clone();
+        let queue = queue_snapshot(&rows, None, false).unwrap();
+        assert_eq!(queue.users.len(), 1);
+        let group = &queue.users[0];
+        assert_eq!(group.user.as_deref(), Some("ada"));
+        assert_eq!(
+            (group.jobs, group.gpus, group.median, group.oldest),
+            (2, Some(10), Some(160000), Some(300000))
+        );
+        rows[1].job_id = None;
+        rows[1].wait_ms = Some(-1);
+        let queue = queue_snapshot(&rows, None, false).unwrap();
+        assert_eq!(queue.jobs[1].name, "—");
+        assert_eq!(queue.jobs[1].wait_ms, None);
+        assert_eq!(queue.bands[0].median, None);
+    }
+
+    #[test]
+    fn all_groupings_agree_for_each_cluster_and_time_window() {
+        for (scope, view) in demo(0) {
+            for q in [view.pending.unwrap(), view.recent.unwrap()] {
+                assert!(
+                    q.jobs
+                        .iter()
+                        .all(|j| scope.as_ref().is_none_or(|s| s == &j.cluster))
+                );
+                let gpus = q.jobs.iter().map(|j| j.gpus.unwrap()).sum::<i64>();
+                for groups in [&q.users, &q.bands] {
+                    assert_eq!(groups.iter().map(|g| g.jobs).sum::<usize>(), q.jobs.len());
+                    assert_eq!(groups.iter().map(|g| g.gpus.unwrap()).sum::<i64>(), gpus);
+                }
+            }
+        }
     }
 
     #[test]
@@ -316,21 +456,32 @@ mod tests {
         rows.push(Wait {
             cluster: "idle".into(),
             kind: "heartbeat".into(),
+            job_id: None,
             tasks: 0,
             band: None,
             gpus: None,
             wait_ms: None,
         });
-        assert!(bands(&rows, Some("idle"), false).unwrap().is_empty());
-        assert!(bands(&rows, Some("absent"), false).is_none());
+        assert!(
+            queue_snapshot(&rows, Some("idle"), false)
+                .unwrap()
+                .jobs
+                .is_empty()
+        );
+        assert!(queue_snapshot(&rows, Some("absent"), false).is_none());
         let task = rows.iter_mut().find(|r| r.kind == "pending").unwrap();
         task.wait_ms = None;
         task.gpus = None;
-        let b = &bands(&rows, None, false).unwrap()[0];
+        let b = &queue_snapshot(&rows, None, false).unwrap().bands[0];
         assert_eq!((b.median, b.oldest, b.gpus), (None, None, None));
         rows.retain(|r| r.tasks != 4);
-        assert!(bands(&rows, None, false).is_none());
-        assert!(bands(&rows, Some("idle"), false).unwrap().is_empty());
-        assert_eq!(bands(&rows, None, true).unwrap().len(), 1);
+        assert!(queue_snapshot(&rows, None, false).is_none());
+        assert!(
+            queue_snapshot(&rows, Some("idle"), false)
+                .unwrap()
+                .jobs
+                .is_empty()
+        );
+        assert_eq!(queue_snapshot(&rows, None, true).unwrap().bands.len(), 1);
     }
 }

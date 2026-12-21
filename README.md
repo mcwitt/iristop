@@ -24,7 +24,7 @@ Press **c** to choose a cluster for the whole dashboard. The picker shows job co
 
 The picker starts at the configured `cluster` or `--cluster` value and defaults to all reporting clusters. Switching reuses the latest poll and each cluster’s history, including its queue and resource samples. It leaves the startup configuration untouched. The job filter stays active within the selected cluster. It narrows the job list and any per-job graphs. Cluster histories and summary totals stay independent of the filter.
 
-Press **a** in the all-cluster overview to switch panels **1, 2, 3, 5, 6 and 7** between clusters and a single fleet total. The jobs table and per-band queue keep their own groupings. Fleet CPU is weighted by requested cores, SM by reporting GPUs and HBM by reported memory capacity. Capacity sums advertised slots independently of telemetry coverage. Switching uses the existing history and keeps the preference when you return from focus or a single cluster.
+Press **a** in the all-cluster overview to switch panels **1, 2, 3, 5, 6 and 7** between clusters and a single fleet total. The jobs table and queue keep their own groupings. Fleet CPU is weighted by requested cores, SM by reporting GPUs and HBM by reported memory capacity. Capacity sums advertised slots independently of telemetry coverage. Switching uses the existing history and keeps the preference when you return from focus or a single cluster.
 
 **1 CPU**, **2 Memory**, **3 Network**, **5 SM** and **6 HBM** share the same cluster rows by default. Use **[** and **]** to page through clusters when space is tight. **CPU** shows usage as a percentage of requested cores across running tasks with both a fresh reading and a CPU request. This can exceed 100% and does not measure total host capacity. **SM** and **HBM** use the same readings as Capacity, including idle GPUs. Missing readings leave gaps.
 
@@ -36,7 +36,9 @@ Press **a** in the all-cluster overview to switch panels **1, 2, 3, 5, 6 and 7**
 
 **8 Queue** groups jobs with pending tasks by priority band. **GPUs** counts only outstanding requests. For each job, iristop takes the age of its oldest pending task, measured from submission or the previous attempt’s finish on retry. **p50** is the median of those job ages. **Oldest** is the longest. A job with many tasks gets the same weight as a small job. These ages describe work waiting now and do not predict when a new job will start.
 
-Press **w** for **Starts · 1h**. This shows jobs first assigned in the last hour, their requested GPUs, and median and maximum time from job submission to first assignment. It includes jobs that have since finished. The footer tracks the current pending job count over time in both modes. **Handoff** separately counts jobs waiting at the hub for a peer with capacity or for that peer to acknowledge receipt. It appears only in the all-cluster view.
+Press **u** to cycle between priority bands, users within each band, and individual jobs. The user and job path come from the Iris ID `/user/root[/child...]`. Each submission counts separately. The job view shows the longest waits first, with unknown waits last. Iris makes scheduling decisions as resources become available, so the list cannot predict dispatch order. Use **c** to restrict all three views to one cluster.
+
+Press **w** for **Starts · 1h**. The grouping stays the same. This shows jobs first assigned in the last hour, their requested GPUs, and median and maximum time from job submission to first assignment. It includes jobs that have since finished. The footer tracks the current pending job count over time in both modes. **Handoff** separately counts jobs waiting at the hub for a peer with capacity or for that peer to acknowledge receipt. It appears only in the all-cluster view.
 
 Both panels start visible. Press **7** or **8** to reclaim space for the heatmaps and job list. Narrow terminals stack the panels or reduce them to totals. Use **,** and **.** to page through longer lists.
 
@@ -115,6 +117,7 @@ The cluster and column pickers share a built-in fuzzy search. Type immediately t
 | 1, 5, 6 | Toggle CPU, SM and HBM histories independently. |
 | 2, 3, 4 | Toggle memory and disk, network and the job list. |
 | 7, 8 | Toggle cluster capacity and the priority queue independently. |
+| u | Cycle the queue between band, user × band, and jobs by longest wait. |
 | w | Switch the queue between current waits and starts over the last hour. |
 | , and . | Previous and next summary page when rows overflow. |
 | F | Toggle focused task, GPU and host histories, including per-GPU NVLink when panel 3 is visible. |

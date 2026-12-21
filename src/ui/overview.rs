@@ -1,5 +1,5 @@
 use super::*;
-use crate::overview::Band;
+use crate::overview::{Grouping, Queue};
 
 fn wait(ms: Option<i64>) -> String {
     let Some(ms) = ms else { return "—".into() };
@@ -22,7 +22,7 @@ fn pct(t: &Theme, x: Option<f64>) -> Span<'static> {
     )
 }
 
-fn bands(app: &App) -> Option<&[Band]> {
+fn snapshot(app: &App) -> Option<&Queue> {
     if app.recent {
         app.overview().recent.as_deref()
     } else {
@@ -107,26 +107,105 @@ fn capacity(app: &App, t: &Theme, w: usize, rows: usize, page: usize) -> Vec<Lin
 }
 
 fn queue(app: &App, t: &Theme, w: usize, rows: usize, page: usize) -> Vec<Line<'static>> {
-    let Some(items) = bands(app) else {
+    let Some(queue) = snapshot(app) else {
         return vec![Line::from(" Queue data unavailable").fg(t.color("inactive_fg"))];
     };
-    let w = w.saturating_sub(1);
-    let col = (w.saturating_sub(12) / 4).max(5);
-    let name = w.saturating_sub(col * 4 + 1);
-    let last = if app.recent || col < 6 {
-        "Max"
-    } else {
-        "Oldest"
+    let header = Style::new().fg(t.color("title")).bold();
+    let highlight = Style::new().fg(t.color("hi_fg"));
+    let mut lines = vec![];
+    let w = w.saturating_sub(2);
+    let field = |s: &str, width: usize| -> String {
+        if width == 0 {
+            return String::new();
+        }
+        format!("{:<n$} ", clip(s, (width - 1) as u16), n = width - 1)
     };
-    let mut lines = vec![
-        Line::from(format!(
-            " {:<name$}{:>col$}{:>col$}{:>col$}{last:>col$}",
-            "Band", "Jobs", "GPUs", "p50"
-        ))
-        .fg(t.color("title"))
-        .bold(),
-    ];
-    if items.is_empty() {
+    let number = |n: Option<i64>| n.map(|x| x.to_string()).unwrap_or_else(|| "—".into());
+    if app.grouping == Grouping::Job {
+        let jobs = queue.jobs.iter().skip(page * rows).take(rows);
+        let cluster = if app.scope.is_none() && w >= 59 {
+            (w / 5).min(24)
+        } else {
+            0
+        };
+        // Leave spare room for long job paths, especially beside Capacity.
+        let user = if w >= 35 {
+            jobs.clone()
+                .map(|j| unicode_width::UnicodeWidthStr::width(j.user.as_str()) + 1)
+                .max()
+                .unwrap_or(0)
+                .clamp(5, (w / 5).min(17))
+        } else {
+            0
+        };
+        let band = (w / 4).clamp(6, 12);
+        let name = w.saturating_sub(cluster + user + band + 12);
+        let labels = |n: &str, u: &str, b: &str, c: &str| {
+            format!(
+                " {}{}{}{}",
+                field(n, name),
+                field(u, user),
+                field(b, band),
+                field(c, cluster)
+            )
+        };
+        lines.push(
+            Line::from(format!(
+                "{}{:>5}{:>7}",
+                labels("Job", "User", "Band", "Cluster"),
+                "GPUs",
+                "Wait ↓"
+            ))
+            .style(header),
+        );
+        for j in jobs {
+            lines.push(Line::from(vec![
+                Span::raw(labels(&j.name, &j.user, &j.band, &j.cluster)),
+                Span::raw(format!("{:>5}", number(j.gpus))),
+                Span::styled(format!("{:>7}", wait(j.wait_ms)), highlight),
+            ]));
+        }
+    } else {
+        let users = app.grouping == Grouping::UserBand;
+        let groups = if users { &queue.users } else { &queue.bands };
+        let show_median = !users || w >= 37;
+        let cols = if show_median { 4 } else { 3 };
+        let col = (w.saturating_sub(if users { 25 } else { 11 }) / cols).clamp(5, 10);
+        let space = w.saturating_sub(col * cols);
+        let band = if users { (space / 2).min(12) } else { space };
+        let user = space - band;
+        let last = if app.recent || col < 6 {
+            "Max"
+        } else {
+            "Oldest"
+        };
+        let labels = |u: &str, b: &str| format!(" {}{}", field(u, user), field(b, band));
+        let times = |median: &str, max: &str| {
+            if show_median {
+                format!("{median:>col$}{max:>col$}")
+            } else {
+                format!("{max:>col$}")
+            }
+        };
+        lines.push(
+            Line::from(format!(
+                "{}{:>col$}{:>col$}{}",
+                labels("User", "Band"),
+                "Jobs",
+                "GPUs",
+                times("p50", last)
+            ))
+            .style(header),
+        );
+        for g in groups.iter().skip(page * rows).take(rows) {
+            lines.push(Line::from(vec![
+                Span::raw(labels(g.user.as_deref().unwrap_or(""), &g.band)),
+                Span::raw(format!("{:>col$}{:>col$}", g.jobs, number(g.gpus))),
+                Span::styled(times(&wait(g.median), &wait(g.oldest)), highlight),
+            ]));
+        }
+    }
+    if queue.jobs.is_empty() {
         lines.push(
             Line::from(if app.recent {
                 " No starts in the last hour"
@@ -135,17 +214,6 @@ fn queue(app: &App, t: &Theme, w: usize, rows: usize, page: usize) -> Vec<Line<'
             })
             .fg(t.color("inactive_fg")),
         );
-    }
-    for b in items.iter().skip(page * rows).take(rows) {
-        let label = clip(&b.name, name as u16);
-        let g = b.gpus.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
-        lines.push(Line::from(vec![
-            Span::raw(format!(" {label:<name$}{:>col$}{g:>col$}", b.jobs)),
-            Span::styled(
-                format!("{:>col$}{:>col$}", wait(b.median), wait(b.oldest)),
-                Style::new().fg(t.color("hi_fg")),
-            ),
-        ]));
     }
     lines
 }
@@ -216,7 +284,7 @@ pub(super) fn height(app: &App, area: Rect, room: u16, graphs: u16) -> u16 {
         0
     })
     .max(if app.shows(Panel::Queue) {
-        bands(app).map_or(0, <[Band]>::len)
+        snapshot(app).map_or(0, |q| q.len(app.grouping))
     } else {
         0
     });
@@ -256,7 +324,10 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     };
     let rows = areas[0].height.saturating_sub(4).max(1) as usize;
     let pages = |n: usize| n.div_ceil(rows).max(1);
-    let counts = [capacity_rows(app), bands(app).map_or(0, <[Band]>::len)];
+    let counts = [
+        capacity_rows(app),
+        snapshot(app).map_or(0, |q| q.len(app.grouping)),
+    ];
     let enabled = [app.shows(Panel::Capacity), app.shows(Panel::Queue)];
     let count = counts
         .iter()
@@ -275,15 +346,20 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         let which = if cap { Panel::Capacity } else { Panel::Queue };
         let title = if cap {
             which.to_string()
-        } else if app.recent {
-            format!("{} Starts · 1h [w]", which as u8)
         } else {
-            format!("{which} [w]")
+            let mode = if app.recent { "Starts · 1h" } else { "Queue" };
+            let grouping = match app.grouping {
+                Grouping::Band => "band",
+                Grouping::UserBand if a.width >= 52 => "user × band",
+                Grouping::UserBand => "user",
+                Grouping::Job => "job",
+            };
+            format!("{} {mode} [w] · {grouping} [u]", which as u8)
         };
         if compact {
             let mut line = if !cap && app.recent {
-                let n = bands(app)
-                    .map(|rows| rows.iter().map(|b| b.jobs).sum::<usize>().to_string())
+                let n = snapshot(app)
+                    .map(|q| q.jobs.len().to_string())
                     .unwrap_or_else(|| "—".into());
                 Line::from(format!(" Starts · 1h  {n} [w]"))
             } else {
@@ -295,10 +371,19 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             continue;
         }
         let page = app.summary_pages.index.min(pages(counts[i]) - 1);
+        let fits =
+            |extra: &str| title.chars().count() + extra.chars().count() + 4 <= a.width as usize;
         let suffix = if counts[i] > rows {
-            format!(" · , . {}/{}", page + 1, pages(counts[i]))
+            let position = format!("{}/{}", page + 1, pages(counts[i]));
+            let hint = format!(" · , . {position}");
+            if fits(&hint) {
+                hint
+            } else {
+                format!(" {position}")
+            }
         } else if let Some(at) = app.overview().fetched {
-            format!(" · age {}s", at.elapsed().as_secs())
+            let age = format!(" · age {}s", at.elapsed().as_secs());
+            if fits(&age) { age } else { String::new() }
         } else {
             String::new()
         };

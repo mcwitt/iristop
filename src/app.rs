@@ -1,6 +1,7 @@
 use crate::{
     columns::{self, ALL, Column},
     data::{Job, Key},
+    overview::Grouping,
     panel::Panel,
     picker::{Item, Picker},
 };
@@ -69,6 +70,7 @@ pub struct App {
     pub vim_keys: bool,
     pub panels: HashSet<Panel>,
     pub recent: bool,
+    pub grouping: Grouping,
     pub aggregate: bool,
     pub scope: Option<String>,
     pub views: crate::overview::Views,
@@ -108,6 +110,7 @@ impl App {
             vim_keys: true,
             panels: Panel::ALL.into_iter().collect(),
             recent: false,
+            grouping: Grouping::default(),
             aggregate: false,
             scope: None,
             views: Default::default(),
@@ -499,6 +502,10 @@ impl App {
                 Char('a') if self.can_aggregate() => {
                     self.aggregate = !self.aggregate;
                     self.graph_pages.index = 0;
+                    self.summary_pages.index = 0;
+                }
+                Char('u') if self.panels.contains(&Panel::Queue) => {
+                    self.grouping = self.grouping.next();
                     self.summary_pages.index = 0;
                 }
                 Char('w') if self.panels.contains(&Panel::Queue) => {

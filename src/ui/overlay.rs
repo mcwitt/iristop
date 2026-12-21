@@ -222,6 +222,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
                 [
                     " a           Toggle fleet totals for utilization and capacity",
                     " w           Queue waits or recent starts",
+                    " u           Group by band, user × band, or job by longest wait",
                     " , / .       Previous / next summary page",
                     " F           Focus tasks, GPUs and hosts, including per-GPU NVLink",
                     " [ ]         Previous / next cluster or focused graph page",
@@ -308,6 +309,11 @@ pub(super) fn key_hints(app: &App, width: u16) -> String {
         "/ filter",
         if app.summary_pages.count > 1 {
             ", . summaries"
+        } else {
+            ""
+        },
+        if app.shows(Panel::Queue) {
+            "u group   w waits/starts"
         } else {
             ""
         },

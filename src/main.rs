@@ -676,6 +676,50 @@ mod tests {
     }
 
     #[test]
+    fn queue_grouping_and_wait_modes_are_independent() {
+        use overview::Grouping::*;
+        let mut app = app();
+        let render = |app: &mut App| snapshot(app, &Theme::default(), 164, 45).unwrap();
+        for c in "12356".chars() {
+            press(&mut app, Char(c));
+        }
+        assert!(render(&mut app).contains("band [u]"));
+        press(&mut app, Char('u'));
+        let users = render(&mut app);
+        assert!(users.contains("user × band [u]") && users.contains("p50"));
+        assert!(users.contains("ada") && users.contains("kai"));
+        press(&mut app, Char('.'));
+        assert_eq!(app.summary_pages.index, 1);
+        press(&mut app, Char('w'));
+        assert_eq!(app.summary_pages.index, 0);
+        assert_eq!(app.grouping, UserBand);
+        press(&mut app, Char('u'));
+        let jobs = render(&mut app);
+        assert!(jobs.contains("Starts · 1h") && jobs.contains("Wait ↓"));
+        assert!(jobs.contains("index-1-06") && jobs.contains("3h50"));
+        let narrow = snapshot(&mut app, &Theme::default(), 126, 40).unwrap();
+        assert!(narrow.contains("index-1-06") && narrow.contains("Wait ↓"));
+        for c in "cblue".chars() {
+            press(&mut app, Char(c));
+        }
+        press(&mut app, Enter);
+        let scoped = render(&mut app);
+        assert!(scoped.contains("index-2-06") && !scoped.contains("index-1-06"));
+        press(&mut app, Char('w'));
+        assert_eq!(app.grouping, Job);
+        assert!(!app.recent);
+        press(&mut app, Char('u'));
+        assert_eq!(app.grouping, Band);
+        press(&mut app, Char('8'));
+        press(&mut app, Char('u'));
+        assert_eq!(app.grouping, Band);
+        for c in "/uy".chars() {
+            press(&mut app, Char(c));
+        }
+        assert_eq!(app.filter, "uy");
+    }
+
+    #[test]
     fn details_use_terminal_width_and_scroll_and_leaves_do_not_fold() {
         let mut app = app();
         press(&mut app, Char('e'));
