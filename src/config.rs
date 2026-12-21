@@ -187,7 +187,12 @@ impl Settings {
         if self.hub_host.is_some() {
             self.hub()?;
         }
-        let mut app = App::new(self.columns.clone(), self.proc_filter.clone());
+        let mut app = App::new(
+            self.columns.clone(),
+            self.proc_filter
+                .parse()
+                .context("invalid regex in job filter")?,
+        );
         app.update_ms = self.update_ms;
         app.vim_keys = self.vim_keys.unwrap_or(app.vim_keys);
         app.tree = self.proc_tree;
@@ -332,7 +337,7 @@ mod tests {
                 && app.shows(Panel::Jobs)
                 && app.focus
         );
-        assert!(app.tree && !app.descending && app.filter.is_empty());
+        assert!(app.tree && !app.descending && app.filter.text().is_empty());
         assert_eq!(app.sort, Column::User);
         let printed = toml::to_string_pretty(&cfg).unwrap();
         let parsed: Settings = toml::from_str(&printed).unwrap();

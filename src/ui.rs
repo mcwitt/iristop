@@ -349,8 +349,8 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
     } else if app.panels.is_empty() {
         f.render_widget(Paragraph::new(" Press 1–8 to show a panel"), body);
     }
-    let info = if matches!(app.mode, Mode::Filter { .. }) {
-        format!(" / {}▎", app.filter)
+    let info = if let Mode::Filter { input, .. } = &app.mode {
+        format!(" / {input}▎")
     } else {
         let hint =
             if app.focus && count == 0 && !app.shows(Panel::Memory) && !app.shows(Panel::Network) {
@@ -360,10 +360,10 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
             };
         format!(
             " {hint}{}  {}",
-            if app.filter.is_empty() {
+            if app.filter.text().is_empty() {
                 "".into()
             } else {
-                format!("[{}]", app.filter)
+                format!("[{}]", app.filter.text())
             },
             app.current()
                 .map(|j| format!("{}  ·  {}  ·  {}", j.id, j.cluster, j.state))

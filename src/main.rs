@@ -49,7 +49,7 @@ struct Args {
     /// Minimum seconds between live updates.
     #[arg(long, value_parser = clap::value_parser!(u64).range(10..=3600))]
     refresh: Option<u64>,
-    /// Initial filter, e.g. 'gpus>=4 band:batch'.
+    /// Initial filter, e.g. 'user:!^(ada|kai)$ gpus>=4'.
     #[arg(short, long)]
     filter: Option<String>,
     /// Enable or disable Vim navigation, overriding vim_keys.
@@ -215,7 +215,7 @@ mod tests {
     use config::btop_vim_keys;
     use crossterm::event::{KeyCode::*, KeyEvent, KeyModifiers};
     fn app() -> App {
-        let mut app = App::new(columns::DEFAULT.to_vec(), String::new());
+        let mut app = App::new(columns::DEFAULT.to_vec(), Default::default());
         demo_tick(&mut app, &data::demo().unwrap(), 0);
         app
     }
@@ -257,7 +257,7 @@ mod tests {
         for c in "name=sample-+".chars() {
             press(&mut app, Char(c));
         }
-        assert_eq!(app.filter, "name=sample-+");
+        assert_eq!(app.filter.text(), "name=sample-+");
         assert_eq!(app.update_ms, 3_600_000);
     }
 
@@ -299,9 +299,9 @@ mod tests {
         for c in "hjklgGH/v".chars() {
             press(&mut app, Char(c));
         }
-        assert_eq!(app.filter, "hjklgGH/v");
+        assert_eq!(app.filter.text(), "hjklgGH/v");
         press(&mut app, Esc);
-        assert!(app.filter.is_empty());
+        assert!(app.filter.text().is_empty());
         press(&mut app, Char('/'));
         for c in "user:kai".chars() {
             press(&mut app, Char(c));
@@ -309,6 +309,62 @@ mod tests {
         press(&mut app, Down);
         assert_eq!(app.mode, app::Mode::List);
         assert_eq!(app.rows.len(), 2);
+    }
+
+    #[test]
+    fn regex_edits_keep_valid_results_until_fixed_or_cancelled() {
+        let mut app = app();
+        let theme = Theme::default();
+        for c in "/user:!^(ada-lovelace|kai_w)$".chars() {
+            press(&mut app, Char(c));
+        }
+        press(&mut app, Enter);
+        assert_eq!(app.rows.len(), 4);
+        press(&mut app, Down);
+        let original = app.current().unwrap().key();
+        press(&mut app, Char('f'));
+        for c in " gpus>=4".chars() {
+            press(&mut app, Char(c));
+        }
+        let valid = app.rows.clone();
+        assert!(!valid.is_empty() && valid.len() < 4);
+        for c in " ![".chars() {
+            press(&mut app, Char(c));
+        }
+        for key in [Enter, Down] {
+            press(&mut app, key);
+            assert!(matches!(app.mode, app::Mode::Filter { error: Some(_), .. }));
+        }
+        demo_tick(&mut app, &data::demo().unwrap(), 1);
+        assert_eq!(app.rows, valid);
+        assert!(
+            snapshot(&mut app, &theme, 96, 24)
+                .unwrap()
+                .contains("Invalid regex")
+        );
+        press(&mut app, Backspace);
+        assert!(
+            !snapshot(&mut app, &theme, 96, 24)
+                .unwrap()
+                .contains("Invalid regex")
+        );
+        press(&mut app, Char('['));
+        press(&mut app, Esc);
+        assert_eq!(app.current().unwrap().key(), original);
+        assert_eq!(app.rows.len(), 4);
+        press(&mut app, Delete);
+        assert_eq!(app.rows.len(), app.jobs.len());
+    }
+
+    #[test]
+    fn startup_regexes_validate_before_polling() {
+        let cfg: config::Settings =
+            toml::from_str("proc_filter='user:!^(beatrice|kai_w)$'").unwrap();
+        let mut app = cfg.app().unwrap();
+        demo_tick(&mut app, &data::demo().unwrap(), 0);
+        assert_eq!(app.rows.len(), 3);
+        let bad: config::Settings = toml::from_str("proc_filter='user:!['").unwrap();
+        assert!(bad.app().is_err());
     }
 
     #[test]
@@ -808,7 +864,7 @@ mod tests {
         for c in "/uy".chars() {
             press(&mut app, Char(c));
         }
-        assert_eq!(app.filter, "uy");
+        assert_eq!(app.filter.text(), "uy");
     }
 
     #[test]
@@ -865,7 +921,7 @@ mod tests {
         let mut app = app();
         let theme = Theme::default();
         app.demo = true;
-        app.filter = "gpus>9999".into();
+        app.filter = "gpus>9999".parse().unwrap();
         demo_tick(&mut app, &data::demo().unwrap(), 0);
         let all = snapshot(&mut app, &theme, 136, 38).unwrap();
         assert!(all.contains("2 Memory") && all.contains("3 Network") && all.contains("6 HBM"));
@@ -1025,7 +1081,7 @@ mod tests {
         let demo = data::demo().unwrap();
         app.demo = true;
         app.vim_keys = true;
-        app.filter = "gpus>0".into();
+        app.filter = "gpus>0".parse().unwrap();
         for tick in -4..=0 {
             demo_tick(&mut app, &demo, tick);
         }
@@ -1042,7 +1098,7 @@ mod tests {
         press(&mut app, Char('j'));
         press(&mut app, Enter);
         assert_eq!(app.scope.as_deref(), Some("demo-amber"));
-        assert_eq!(app.filter, "gpus>0");
+        assert_eq!(app.filter.text(), "gpus>0");
         assert!(
             app.rows
                 .iter()
@@ -1073,12 +1129,12 @@ mod tests {
         assert_eq!(app.history, before);
         press(&mut app, Char('/'));
         press(&mut app, Char('c'));
-        assert!(app.filter.ends_with('c'));
+        assert!(app.filter.text().ends_with('c'));
     }
 
     #[test]
     fn picker_keeps_idle_cluster_selection_stable_across_refreshes() {
-        let mut app = App::new(columns::DEFAULT.to_vec(), String::new());
+        let mut app = App::new(columns::DEFAULT.to_vec(), Default::default());
         let demo = data::demo().unwrap();
         app.scope = Some("demo-blue".into());
         app.vim_keys = false;
@@ -1104,7 +1160,7 @@ mod tests {
 
     #[test]
     fn cluster_scope_and_summary_history_survive_resize() {
-        let mut app = App::new(columns::DEFAULT.to_vec(), String::new());
+        let mut app = App::new(columns::DEFAULT.to_vec(), Default::default());
         let theme = Theme::default();
         app.scope = Some("demo-blue".into());
         let mut views = overview::demo(0);
@@ -1142,7 +1198,7 @@ mod tests {
                 assert!(view.contains("GPUs") && view.contains("HBM"));
             }
         }
-        app.filter = "gpus>9999".into();
+        app.filter = "gpus>9999".parse().unwrap();
         demo_tick(&mut app, &data::demo().unwrap(), 0);
         assert!(
             snapshot(&mut app, &theme, 80, 24)

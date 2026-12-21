@@ -1,5 +1,5 @@
 use crate::{
-    columns::{self, ALL, Column},
+    columns::{ALL, Column, Filter},
     data::{Job, Key},
     keys::Navigation,
     overview::Grouping,
@@ -14,6 +14,8 @@ pub enum Mode {
     List,
     Filter {
         previous: String,
+        input: String,
+        error: Option<String>,
         selection: Option<Key>,
     },
     Picker(Picker),
@@ -79,7 +81,7 @@ pub struct App {
     pub widths: HashMap<Column, u16>,
     pub sort: Column,
     pub descending: bool,
-    pub filter: String,
+    pub filter: Filter,
     pub selected: usize,
     pub mode: Mode,
     pub vim_keys: bool,
@@ -106,7 +108,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(columns: Vec<Column>, filter: String) -> Self {
+    pub fn new(columns: Vec<Column>, filter: Filter) -> Self {
         let sort = if columns.contains(&Column::Gpus) {
             Column::Gpus
         } else {
@@ -279,7 +281,7 @@ impl App {
             .filter(|&i| self.scope.as_ref().is_none_or(|c| c == &jobs[i].cluster))
             .collect();
         self.scoped_count = indices.len();
-        indices.retain(|&i| columns::matches(&jobs[i], &self.filter));
+        indices.retain(|&i| self.filter.matches(&jobs[i]));
         indices.sort_by(|&a, &b| {
             self.sort
                 .compare(&jobs[a], &jobs[b], self.descending)
@@ -378,29 +380,50 @@ impl App {
         match &mut self.mode {
             Mode::Filter {
                 previous,
+                input,
+                error,
                 selection,
             } => {
                 match code {
                     Esc => {
-                        self.filter = std::mem::take(previous);
+                        self.filter = previous.parse().expect("previous filter was valid");
                         let restore = selection.take();
                         self.mode = Mode::List;
                         self.refresh(restore);
                         return Action::Continue;
                     }
                     Enter | Down => {
-                        self.mode = Mode::List;
+                        if error.is_none() {
+                            self.mode = Mode::List;
+                        }
                         return Action::Continue;
                     }
                     Backspace => {
-                        self.filter.pop();
+                        input.pop();
                     }
-                    Char(c) => self.filter.push(c),
-                    Delete => self.filter.clear(),
+                    Char(c) => input.push(c),
+                    Delete => input.clear(),
                     _ => return Action::Continue,
                 }
-                self.selected = 0;
-                self.refresh(None);
+                match input.parse::<Filter>() {
+                    Ok(filter) => {
+                        *error = None;
+                        self.filter = filter;
+                        self.selected = 0;
+                        self.refresh(None);
+                    }
+                    Err(e) => {
+                        // Keep showing the last valid results while a pattern is incomplete.
+                        *error = Some(
+                            e.to_string()
+                                .lines()
+                                .last()
+                                .unwrap_or_default()
+                                .trim_start_matches("error: ")
+                                .to_owned(),
+                        );
+                    }
+                }
             }
             Mode::Picker(picker) => {
                 if picker.edit(code) {
@@ -496,12 +519,14 @@ impl App {
                 Enter if self.current().is_some() => self.mode = Mode::Detail(Detail::default()),
                 Char('f' | '/') => {
                     self.mode = Mode::Filter {
-                        previous: self.filter.clone(),
+                        previous: self.filter.text().into(),
+                        input: self.filter.text().into(),
+                        error: None,
                         selection: self.current().map(Job::key),
                     }
                 }
-                Delete | Esc if !self.filter.is_empty() => {
-                    self.filter.clear();
+                Delete | Esc if !self.filter.text().is_empty() => {
+                    self.filter = Filter::default();
                     self.refresh_rows();
                 }
                 Char('+' | '=' | '-') => self.adjust_interval(code != Char('-')),

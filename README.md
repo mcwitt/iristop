@@ -136,7 +136,17 @@ The header shows the selected interval. Press `+` or `=` for less frequent updat
 
 The table keeps the sort field and prioritizes resource readings in narrow terminals. Use `--columns` to choose a startup order. User defaults to 16 cells. Set a startup width with `--width user=24`, or repeat the flag for other columns. Widths range from the header length to 128 cells. Job uses spare space unless you set its width explicitly. Changes in the options menu last until exit.
 
+## Job filters
+
 Filter terms are case-insensitive and separated by spaces. All must match. A plain term searches every field, including hidden columns. Use `user:ada` for a substring, `cluster=demo-amber` for an exact match, `band!=batch` to exclude batch jobs while keeping jobs with unknown bands, or `sm:?` for a missing reading. Numbers accept `=`, `!=`, `<`, `<=`, `>`, `>=`. Compare unrounded values with expressions such as `elapsed>2h cpu<20% gpus>=4`. Elapsed units are seconds by default, or s, m, h and d.
+
+Prefix a term with `!` for a regular expression, following [btop’s convention](https://github.com/aristocratos/btop/blob/v1.4.8/src/btop_shared.cpp#L165-L180). Press `/` or `f` and try these filters in the demo.
+
+- `!train|rollout` searches all fields for either pattern.
+- `user:!ada|kai` searches only usernames for either substring.
+- `user:!^(ada-lovelace|kai_w)$ gpus>=4` selects either exact username and requires at least four GPUs.
+
+Patterns use [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax) and match the full, untruncated field text. Use `\s` for whitespace inside a pattern and `(?-i)` to enable case sensitivity. An invalid pattern shows an error and keeps the last valid results while you edit. Esc restores the original filter. The same syntax works with `proc_filter` and `--filter`. Quote shell arguments with single quotes, as in `iristop --demo --filter 'user:!^(ada-lovelace|kai_w)$'`.
 
 ## What the numbers mean
 

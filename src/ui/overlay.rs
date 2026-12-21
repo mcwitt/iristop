@@ -226,6 +226,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
                     " f or /      Filter            Del Clear     Esc Cancel / clear list filter",
                     "             user:ada gpus>=4 cpu<80 elapsed>5m",
                     "             sm:? finds jobs without a reading",
+                    "             !regex searches all fields   user:!^(ada|kai)$ matches either",
                     " c           Choose cluster for all panels",
                     " o or F2     Columns (Tab then v toggles Vim keys)",
                     " Tab         Switch between search and navigation in pickers",
@@ -316,7 +317,10 @@ pub(super) fn key_hints(app: &App, width: u16) -> String {
             format!(" Enter apply   Esc cancel   {movement} move   Ctrl-U clear   Tab switch mode ")
         };
     }
-    if matches!(app.mode, Mode::Filter { .. }) {
+    if let Mode::Filter { error, .. } = &app.mode {
+        if let Some(message) = error {
+            return format!(" Invalid regex · {message}   Esc cancel ");
+        }
         return " Enter or ↓ apply   Esc cancel   Del clear ".into();
     }
     let toggle = if app.focus { "F overview" } else { "F focus" };

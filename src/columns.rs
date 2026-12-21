@@ -1,3 +1,6 @@
+mod filter;
+pub use filter::Filter;
+
 use std::cmp::Ordering;
 
 use crate::data::Job;
@@ -212,56 +215,6 @@ fn duration(seconds: u64) -> String {
     }
 }
 
-pub fn matches(job: &Job, filter: &str) -> bool {
-    filter.split_whitespace().all(|term| {
-        let lower = term.to_lowercase();
-        let contains = |col: Column, text: &str| col.display(job).to_lowercase().contains(text);
-        let Some(pos) = lower.find([':', '!', '<', '>', '=']) else {
-            return ALL.iter().any(|&col| contains(col, &lower));
-        };
-        let (key, expr) = lower.split_at(pos);
-        let Some(&col) = ALL.iter().find(|col| col.key() == key) else {
-            return false;
-        };
-        let Some((op, rhs)) = ["!=", "<=", ">=", "=", "<", ">", ":"]
-            .into_iter()
-            .find_map(|op| expr.strip_prefix(op).map(|rhs| (op, rhs)))
-        else {
-            return false;
-        };
-        if op == ":" {
-            return if rhs == "?" {
-                col.value(job).is_none()
-            } else {
-                contains(col, rhs)
-            };
-        }
-        if rhs.is_empty() {
-            return false;
-        }
-        let order = match col.value(job) {
-            Some(Value::Number(x)) => {
-                let Some(y) = col.number(rhs) else {
-                    return false;
-                };
-                x.total_cmp(&y)
-            }
-            Some(Value::Text(s)) if op == "=" || op == "!=" => s.to_lowercase().as_str().cmp(rhs),
-            None => return op == "!=",
-            _ => return false,
-        };
-        match op {
-            "=" => order.is_eq(),
-            "!=" => order.is_ne(),
-            ">" => order.is_gt(),
-            ">=" => order.is_ge(),
-            "<" => order.is_lt(),
-            "<=" => order.is_le(),
-            _ => false,
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,6 +267,7 @@ mod tests {
 
     #[test]
     fn predicates_include_hidden_columns_and_distinguish_unknown_from_zero() {
+        let matches = |job: &Job, text: &str| text.parse::<Filter>().unwrap().matches(job);
         let job = Job {
             name: "Warmup".into(),
             user: "Sam".into(),
