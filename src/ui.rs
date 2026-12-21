@@ -203,7 +203,12 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
         return;
     }
     let graphs @ [cpu, sm, hbm] = Panel::GRAPHS.map(|p| app.shows(p));
-    let count = graphs.iter().filter(|&&v| v).count() as u16;
+    let grouped = app.cluster_graphs()
+        && app.scope.is_none()
+        && (app.shows(Panel::Memory) || app.shows(Panel::Network));
+    let resources = [Panel::Memory, Panel::Network].map(|p| grouped && app.shows(p));
+    let extra = resources.iter().filter(|&&v| v).count() as u16;
+    let count = graphs.iter().filter(|&&v| v).count() as u16 + extra;
     let room = area
         .height
         .saturating_sub(if app.shows(Panel::Jobs) { 7 } else { 3 });
@@ -212,8 +217,28 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
         && app.current().is_some_and(|j| !j.gpu_traces.is_empty())
         && room >= 3 * count + 6;
     let link_min = 2 * links as u16;
-    let panels = resources::Panels::new(app, area.width, room - link_min, count, links);
-    let room = room.saturating_sub(panels.height());
+    // Pay for one column header per grouped panel, then size and page
+    // all cluster histories together. Compact panels omit the bottom border.
+    let headers = if room
+        >= 3 * count + extra + app.shows(Panel::Capacity) as u16 + app.shows(Panel::Queue) as u16
+    {
+        extra
+    } else {
+        0
+    };
+    let panels = if grouped {
+        None
+    } else {
+        Some(resources::Panels::new(
+            app,
+            area.width,
+            room - link_min,
+            count,
+            links,
+        ))
+    };
+    let host_height = panels.as_ref().map_or(0, resources::Panels::height);
+    let room = room.saturating_sub(host_height + headers);
     let summary = overview::height(
         app,
         area,
@@ -226,12 +251,16 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
     } else {
         0
     };
-    let steps = if app.focus {
+    let steps = if app.focus || app.fleet() {
         1
     } else if app.cluster_graphs() {
         // Leave space for a few job rows where possible.
-        let available =
-            room.saturating_sub(if app.shows(Panel::Jobs) { 2 } else { 0 }) / count.max(1);
+        let reserve = if app.shows(Panel::Jobs) && room >= count * 4 + 2 {
+            2
+        } else {
+            0
+        };
+        let available = room.saturating_sub(reserve) / count.max(1);
         clusters.clamp(1, available.saturating_sub(2).max(1) as usize) as u16
     } else {
         app.rows.len().clamp(
@@ -271,7 +300,9 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
         Constraint::Length(height * graphs[0] as u16 + grid[0].rows as u16),
         Constraint::Length(height * graphs[1] as u16 + grid[1].rows as u16),
         Constraint::Length(height * graphs[2] as u16 + grid[2].rows as u16),
-        Constraint::Length(panels.height() + links as u16 + grid[3].rows as u16),
+        Constraint::Length(
+            host_height + headers + height * extra + links as u16 + grid[3].rows as u16,
+        ),
         Constraint::Length(summary),
         Constraint::Min(0),
         Constraint::Length(1),
@@ -307,7 +338,11 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
         top,
     );
     graphs::draw(f, [cpu, sm, hbm], app, t, grid);
-    resources::draw(f, hosts, app, t, panels, grid[3]);
+    if let Some(panels) = panels {
+        resources::draw(f, hosts, app, t, panels, grid[3]);
+    } else if height > 2 {
+        resources::draw_clusters(f, hosts, app, t, resources, height - 2);
+    }
     overview::draw(f, summaries, app, t);
     if app.shows(Panel::Jobs) {
         table(f, body, app, t)

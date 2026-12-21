@@ -153,6 +153,147 @@ fn row(t: &Theme, width: usize, history: &[Totals], index: usize, network: bool)
     Line::from(spans)
 }
 
+// Each metric gets the same time window. NIC and NVLink use separate
+// scales shared between directions and across every cluster page.
+pub(super) fn draw_clusters(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    t: &Theme,
+    enabled: [bool; 2],
+    rows: u16,
+) {
+    let per_panel = area.height / (enabled[0] as u16 + enabled[1] as u16);
+    let compact = per_panel == rows + 2;
+    let width = area.width.saturating_sub(if compact { 0 } else { 2 }) as usize;
+    let names = (width / 5).clamp(6, 28);
+    let cell = (width - names) / 4;
+    let digits = match cell {
+        0..=8 => cell.saturating_sub(1),
+        9..=13 => 8,
+        14..=29 => 10,
+        30..=41 => 14,
+        _ => 22,
+    };
+    let samples = cell.saturating_sub(digits + 2);
+    let frames: Vec<_> = app
+        .history
+        .iter()
+        .rev()
+        .take(samples.max(1))
+        .rev()
+        .collect();
+    let mut peaks: [Option<f64>; 2] = [None; 2];
+    if enabled[1] {
+        for frame in &frames {
+            for sample in frame.clusters.values() {
+                for (i, value) in sample.totals.rates.iter().enumerate() {
+                    if let Some(rate) = value {
+                        peaks[i / 2] = Some(peaks[i / 2].unwrap_or_default().max(*rate));
+                    }
+                }
+            }
+        }
+    }
+    let mut y = area.y;
+    let page = graphs::page_label(app, app.graph_pages.count > 1);
+    for (network, panel_id, color) in [
+        (false, Panel::Memory, "mem_box"),
+        (true, Panel::Network, "net_box"),
+    ] {
+        if !enabled[network as usize] {
+            continue;
+        }
+        let rect = Rect::new(area.x, y, area.width, per_panel);
+        y += per_panel;
+        let mut title = format!(" {panel_id} · clusters{page}");
+        if network && width >= 96 {
+            title.push_str(&format!(
+                " · peaks  NIC {}  NVLink {}",
+                rate(peaks[0]),
+                rate(peaks[1])
+            ));
+        }
+        title.push(' ');
+        let inner = if compact {
+            f.render_widget(Line::from(title).fg(t.color(color)).bold(), rect);
+            Rect::new(rect.x, rect.y + 1, rect.width, rect.height - 1)
+        } else {
+            let block = panel(t, title, color);
+            let inner = block.inner(rect);
+            f.render_widget(block, rect);
+            inner
+        };
+        let labels = match (network, cell) {
+            (true, 0..=8) => ["N↓", "N↑", "L↓", "L↑"],
+            (true, _) => ["NIC ↓", "NIC ↑", "NVLink ↓", "NVLink ↑"],
+            (false, 0..=5) => ["Task", "RAM", "Disk", "HBM"],
+            (false, _) => ["Tasks", "RAM", "Disk", "HBM"],
+        };
+        let mut header = format!(
+            "  {:<n$}",
+            clip("Cluster", (names - 2) as u16),
+            n = names - 2
+        );
+        for label in labels {
+            header.push_str(&format!("{label:<cell$}"));
+        }
+        let mut lines = vec![Line::from(header).fg(t.color("title")).bold()];
+        let rows = rows as usize;
+        for cluster in app
+            .graph_clusters()
+            .skip(app.graph_pages.index * rows)
+            .take(rows)
+        {
+            let mut spans = vec![Span::styled(
+                format!("  {:<n$}", clip(cluster, (names - 2) as u16), n = names - 2),
+                Style::new().fg(t.color("graph_text")),
+            )];
+            let history: Vec<_> = frames.iter().map(|h| h.get(None, Some(cluster))).collect();
+            let current = history.last().copied().unwrap_or_default();
+            for i in 0..4 {
+                let scale = if !network {
+                    "used"
+                } else if i % 2 == 0 {
+                    "download"
+                } else {
+                    "upload"
+                };
+                let label = if network {
+                    let mut value = rate(current.rates[i]);
+                    if value.len() > digits {
+                        value = value.replace("iB/s", "").replace("B/s", "");
+                    }
+                    value
+                } else {
+                    let usage = current.memory[i];
+                    if (14..22).contains(&digits) && usage.percent().is_some() {
+                        format!("{} {}", bytes(usage.used), memory_label(usage, false))
+                    } else {
+                        memory_label(usage, digits >= 22)
+                    }
+                };
+                spans.push(Span::raw(" ".repeat(samples.saturating_sub(history.len()))));
+                for h in history.iter().rev().take(samples).rev() {
+                    let value = if network {
+                        h.rates[i].map(|v| v * 100. / peaks[i / 2].unwrap_or_default().max(1.))
+                    } else {
+                        h.memory[i].percent()
+                    };
+                    spans.push(spark(t, scale, value).bg(t.color("meter_bg")));
+                }
+                let space = cell - samples - 1;
+                spans.push(Span::styled(
+                    format!("{:>space$} ", clip(&label, space as u16)),
+                    Style::new().fg(t.color("hi_fg")).bold(),
+                ));
+            }
+            lines.push(Line::from(spans));
+        }
+        f.render_widget(Paragraph::new(lines), inner);
+    }
+}
+
 pub(super) fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme, panels: Panels, grid: Grid) {
     if area.height == 0 {
         return;

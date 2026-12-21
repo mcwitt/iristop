@@ -16,6 +16,9 @@ pub struct Capacity {
     pub slots: Option<Slots>,
     pub sm: Option<f64>,
     pub hbm: Option<f64>,
+    // Telemetry coverage can differ from advertised slots, and by metric.
+    pub sm_devices: u64,
+    pub hbm_capacity: f64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -58,6 +61,28 @@ impl Overview {
             slots.total = slots.total.checked_add(s.total)?;
         }
         (slots.total > 0).then_some(slots)
+    }
+
+    pub fn fleet_capacity(&self) -> Capacity {
+        let mut fleet = Capacity {
+            cluster: "Fleet".into(),
+            slots: self.slots(),
+            ..Default::default()
+        };
+        let (mut active, mut used) = (0., 0.);
+        for c in &self.capacity {
+            if let Some(sm) = c.sm {
+                active += sm * c.sm_devices as f64;
+                fleet.sm_devices += c.sm_devices;
+            }
+            if let Some(hbm) = c.hbm {
+                used += hbm * c.hbm_capacity;
+                fleet.hbm_capacity += c.hbm_capacity;
+            }
+        }
+        fleet.sm = (fleet.sm_devices > 0).then(|| active / fleet.sm_devices as f64);
+        fleet.hbm = (fleet.hbm_capacity > 0.).then(|| used / fleet.hbm_capacity);
+        fleet
     }
 
     pub fn pending_jobs(&self) -> Option<usize> {
@@ -178,6 +203,8 @@ pub fn demo(tick: i64) -> Views {
             slots: Some(Slots { free, total }),
             sm: Some(sm + 4. * (tick as f64 / 7. + i as f64).sin()),
             hbm: Some(hbm),
+            sm_devices: total,
+            hbm_capacity: total as f64 * 64.,
         });
         let mut pending = 0;
         for (n, (band, age)) in [
@@ -229,6 +256,39 @@ pub fn demo(tick: i64) -> Views {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fleet_weights_metrics_by_actual_coverage_independently_of_slots() {
+        let mut overview = Overview::default();
+        assert!(overview.fleet_capacity().sm.is_none());
+        assert!(overview.fleet_capacity().hbm.is_none());
+        overview.capacity = vec![
+            Capacity {
+                slots: Some(Slots { free: 2, total: 8 }),
+                sm: Some(100.),
+                sm_devices: 1,
+                hbm: Some(0.),
+                hbm_capacity: 300.,
+                ..Default::default()
+            },
+            Capacity {
+                slots: None,
+                sm: Some(0.),
+                sm_devices: 3,
+                hbm: Some(80.),
+                hbm_capacity: 100.,
+                ..Default::default()
+            },
+            Capacity {
+                slots: Some(Slots { free: 3, total: 10 }),
+                ..Default::default()
+            },
+        ];
+        let fleet = overview.fleet_capacity();
+        assert_eq!(fleet.slots, Some(Slots { free: 5, total: 18 }));
+        assert_eq!(fleet.sm, Some(25.));
+        assert_eq!(fleet.hbm, Some(20.));
+    }
+
     fn sample() -> Vec<Wait> {
         crate::data::decode(include_bytes!("../fixtures/queue.json")).unwrap()
     }

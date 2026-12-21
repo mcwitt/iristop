@@ -220,6 +220,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
             }
             lines.extend(
                 [
+                    " a           Toggle fleet totals for utilization and capacity",
                     " w           Queue waits or recent starts",
                     " , / .       Previous / next summary page",
                     " F           Focus tasks, GPUs and hosts, including per-GPU NVLink",
@@ -287,13 +288,24 @@ pub(super) fn key_hints(app: &App, width: u16) -> String {
         movement,
         toggle,
         help,
-        "q quit",
-        "/ filter",
         if app.graph_pages.count > 1 {
             "[ ] pages"
         } else {
             ""
         },
+        if !app.can_aggregate() {
+            ""
+        } else if app.aggregate {
+            if app.job_graphs {
+                "a overview"
+            } else {
+                "a by cluster"
+            }
+        } else {
+            "a fleet"
+        },
+        "q quit",
+        "/ filter",
         if app.summary_pages.count > 1 {
             ", . summaries"
         } else {

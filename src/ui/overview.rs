@@ -30,8 +30,22 @@ fn bands(app: &App) -> Option<&[Band]> {
     }
 }
 
+fn capacity_rows(app: &App) -> usize {
+    if app.fleet() {
+        1
+    } else {
+        app.overview().capacity.len()
+    }
+}
+
 fn capacity(app: &App, t: &Theme, w: usize, rows: usize, page: usize) -> Vec<Line<'static>> {
-    let data = &app.overview().capacity;
+    let fleet;
+    let data = if app.fleet() {
+        fleet = [app.overview().fleet_capacity()];
+        fleet.as_slice()
+    } else {
+        &app.overview().capacity
+    };
     let w = w.saturating_sub(1);
     let name = data
         .iter()
@@ -45,7 +59,12 @@ fn capacity(app: &App, t: &Theme, w: usize, rows: usize, page: usize) -> Vec<Lin
     let mut lines = vec![
         Line::from(format!(
             " {:<name$}{:bar$}{:>5}{:>free$}{:>5}{:>5}",
-            "Cluster", "", "Used", "Free", "SM", "HBM"
+            if app.fleet() { "Scope" } else { "Cluster" },
+            "",
+            "Used",
+            "Free",
+            "SM",
+            "HBM"
         ))
         .fg(t.color("title"))
         .bold(),
@@ -192,7 +211,7 @@ pub(super) fn height(app: &App, area: Rect, room: u16, graphs: u16) -> u16 {
     let panels = if area.width < PAIRED_WIDTH { n } else { 1 };
     let spare = room.saturating_sub(3 * graphs);
     let max_rows = (if app.shows(Panel::Capacity) {
-        app.overview().capacity.len()
+        capacity_rows(app)
     } else {
         0
     })
@@ -237,10 +256,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     };
     let rows = areas[0].height.saturating_sub(4).max(1) as usize;
     let pages = |n: usize| n.div_ceil(rows).max(1);
-    let counts = [
-        app.overview().capacity.len(),
-        bands(app).map_or(0, <[Band]>::len),
-    ];
+    let counts = [capacity_rows(app), bands(app).map_or(0, <[Band]>::len)];
     let enabled = [app.shows(Panel::Capacity), app.shows(Panel::Queue)];
     let count = counts
         .iter()

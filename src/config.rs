@@ -19,6 +19,7 @@ use std::{
 pub enum OverviewMode {
     #[default]
     Clusters,
+    Fleet,
     Jobs,
 }
 
@@ -189,7 +190,8 @@ impl Settings {
         app.tree = self.proc_tree;
         app.descending = !self.proc_reversed;
         app.focus = self.focus;
-        app.overview_mode = self.overview_mode;
+        app.aggregate = self.overview_mode == OverviewMode::Fleet;
+        app.job_graphs = self.overview_mode == OverviewMode::Jobs;
         app.sort = self.proc_sorting.unwrap_or(app.sort);
         for (&col, &width) in &self.widths {
             ensure!(

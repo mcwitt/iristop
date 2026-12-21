@@ -1,6 +1,6 @@
 # iristop
 
-A read-only terminal monitor for Iris clusters. Each row is an Iris job. The header shows GPU activity across reporting devices, including idle ones. Three heatmaps follow CPU usage, SM activity and HBM occupancy by cluster. Press **F** to inspect a job’s tasks and individual GPUs. Memory and Network show resource histories for the fleet or the selected job’s hosts. Capacity and Queue show which clusters have room and how long jobs are waiting. Rust, Ratatui and Crossterm provide incremental terminal drawing, keyboard input and a test backend for offline snapshots.
+A read-only terminal monitor for Iris clusters. Each row is an Iris job. The header shows GPU activity across reporting devices, including idle ones. Three heatmaps follow CPU usage, SM activity and HBM occupancy by cluster. Press **F** to inspect a job’s tasks and individual GPUs. Memory and Network follow the same cluster grouping and switch to the selected job’s hosts in focus. Capacity and Queue show which clusters have room and how long jobs are waiting. Rust, Ratatui and Crossterm provide incremental terminal drawing, keyboard input and a test backend for offline snapshots.
 
 ## Run
 
@@ -24,13 +24,15 @@ Press **c** to choose a cluster for the whole dashboard. The picker shows job co
 
 The picker starts at the configured `cluster` or `--cluster` value and defaults to all reporting clusters. Switching reuses the latest poll and each cluster’s history, including its queue and resource samples. It leaves the startup configuration untouched. The job filter stays active within the selected cluster. It narrows the job list and any per-job graphs. Cluster histories and summary totals stay independent of the filter.
 
-**1 CPU**, **5 SM** and **6 HBM** show one history per cluster by default. Use **[** and **]** to page through clusters when space is tight. **CPU** shows usage as a percentage of requested cores across running tasks with both a fresh reading and a CPU request. This can exceed 100% and does not measure total host capacity. **SM** and **HBM** use the same readings as Capacity, including idle GPUs. Missing readings leave gaps.
+Press **a** in the all-cluster overview to switch panels **1, 2, 3, 5, 6 and 7** between clusters and a single fleet total. The jobs table and per-band queue keep their own groupings. Fleet CPU is weighted by requested cores, SM by reporting GPUs and HBM by reported memory capacity. Capacity sums advertised slots independently of telemetry coverage. Switching uses the existing history and keeps the preference when you return from focus or a single cluster.
+
+**1 CPU**, **2 Memory**, **3 Network**, **5 SM** and **6 HBM** share the same cluster rows by default. Use **[** and **]** to page through clusters when space is tight. **CPU** shows usage as a percentage of requested cores across running tasks with both a fresh reading and a CPU request. This can exceed 100% and does not measure total host capacity. **SM** and **HBM** use the same readings as Capacity, including idle GPUs. Missing readings leave gaps.
 
 `--snapshot` renders one 136 × 38 text frame (136 × 68 when focused) with the first page of results. `--demo` is completely offline and uses fictional jobs, simulated history and an independently simulated queue.
 
 ## Read the summaries
 
-**7 Capacity** shows one row per GPU cluster. The meter and **Used** show the fraction of advertised GPUs held by admitted work. **Free** counts GPUs available without preemption. Available cards can be spread across nodes or device types, so a particular job may still have to wait. **SM** and **HBM** measure activity and memory occupancy across reporting nodes, including idle ones. A full cluster can have low SM activity.
+**7 Capacity** shows one row per GPU cluster or one fleet total. The meter and **Used** show the fraction of advertised GPUs held by admitted work. **Free** counts GPUs available without preemption. Available cards can be spread across nodes or device types, so a particular job may still have to wait. **SM** and **HBM** measure activity and memory occupancy across reporting nodes, including idle ones. A full cluster can have low SM activity.
 
 **8 Queue** groups jobs with pending tasks by priority band. **GPUs** counts only outstanding requests. For each job, iristop takes the age of its oldest pending task, measured from submission or the previous attempt’s finish on retry. **p50** is the median of those job ages. **Oldest** is the longest. A job with many tasks gets the same weight as a small job. These ages describe work waiting now and do not predict when a new job will start.
 
@@ -40,9 +42,9 @@ Both panels start visible. Press **7** or **8** to reclaim space for the heatmap
 
 ## Memory and network
 
-**2 Memory** shows used and total bytes alongside a percentage. **Tasks** compares task RAM usage to RAM requests across running jobs with complete readings. **RAM** and **Disk** show physical RAM and local disk occupancy. **HBM** shows framebuffer occupancy on reporting GPUs. Totals sum bytes before computing percentages. A missing or zero capacity gives a gap.
+**2 Memory** shows percentages and, when space permits, byte counts. **Tasks** compares task RAM usage to RAM requests across running jobs with complete readings. **RAM** and **Disk** show physical RAM and local disk occupancy. **HBM** shows framebuffer occupancy on reporting GPUs. Totals sum bytes before computing percentages. A missing or zero capacity gives a gap.
 
-**3 Network** separates physical network interfaces (**NIC**) from GPU interconnect traffic (**NVLink**). Down arrows show receive rates and up arrows show transmit rates, in bytes per second. Each summary row scales to its own visible peak. A missing rate shows `—`. An idle link with valid samples shows `0B/s`.
+**3 Network** separates physical network interfaces (**NIC**) from GPU interconnect traffic (**NVLink**). Down arrows show receive rates and up arrows show transmit rates, in bytes per second. In the grouped overview, NIC and NVLink each use a shared peak across directions and cluster pages. In fleet, single-cluster and focused views each summary row scales to its own visible peak. A missing rate shows `—`. An idle link with valid samples shows `0B/s`.
 
 For **per-GPU NVLink**, select a GPU job, enable Network with **3** if hidden, and press **F**. The grid inside Network, below the host totals, shows each GPU’s total receive (↓) and transmit (↑) rates across its NVLinks. Both directions and all pages share a scale based on the highest rate in the displayed time window. Use **[** and **]** to page through GPUs. The labels match SM and HBM. The grid uses the same exclusive placement checks, so shared hosts can have totals without individual GPU rows.
 
@@ -86,7 +88,7 @@ user = 20
 ```
 
 - Omit `cluster` or use an empty string for all clusters. `update_ms` accepts 10,000 to 3,600,000 milliseconds. The CLI flag `--refresh` uses seconds.
-- Set `overview_mode = "jobs"` to show one CPU, SM and HBM history per visible job in overview. Both modes use the same selected-job grids in focus.
+- Set `overview_mode` to `"clusters"` (default), `"fleet"` for fleet totals, or `"jobs"` for per-job CPU, SM and HBM histories. In jobs mode, **a** switches between this layout and fleet totals. All modes use the same selected-job grids in focus.
 - `shown_boxes` is a space-separated list of panels. Use `cpu` for CPU history, `gpu0` or `sm` for SM history, `gpu1` or `hbm` for HBM history, `mem` for memory and disk, `net` for network, `capacity` and `queue` for the summaries, and `proc` or `jobs` for the table. `focus` limits the heatmaps to the selected job and scopes physical readings to its hosts. Each number toggles one panel. Focus changes the contents of visible panels and preserves your selection of panels.
 - `proc_sorting` takes an enabled column key. The fallback is `gpus` when enabled, otherwise the first column. `proc_reversed = true` changes descending order to ascending.
 - `color_theme = "stylix"` searches for `stylix.theme` in the user's `iristop/themes` and `btop/themes` directories, then `/etc/iristop/themes`. A full file path also works. Use `"Default"` for the built-in palette or omit the setting to use the installed theme. Set `theme_background = false` for the terminal background.
@@ -102,6 +104,7 @@ The cluster and column pickers share a built-in fuzzy search. Type immediately t
 | Key | Action |
 | --- | --- |
 | c | Choose a cluster for all panels. With an empty query, Home then Enter restores All clusters. |
+| a | Toggle per-cluster and fleet totals in the all-cluster overview. |
 | ↑ ↓, PgUp PgDn, Home End | Move the selection. A refresh keeps the same job selected when possible. |
 | ← → and r | Cycle the enabled sort columns and reverse the order. Missing values sort last. |
 | f or / | Edit the live filter. Enter or ↓ accepts, Esc restores the previous filter and selected job if it is still present. Delete clears the text. Esc or Delete in the list clears the current filter, including a startup filter. Navigation letters are literal while typing. |

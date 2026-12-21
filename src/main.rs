@@ -396,6 +396,53 @@ mod tests {
     }
 
     #[test]
+    fn fleet_preference_survives_focus_and_a_single_cluster() {
+        let cfg: config::Settings = toml::from_str("overview_mode='fleet'").unwrap();
+        let mut app = cfg.app().unwrap();
+        let theme = Theme::default();
+        let jobs = data::demo().unwrap();
+        demo_tick(&mut app, &jobs, 1);
+        let render = |app: &mut App| snapshot(app, &theme, 164, 69).unwrap();
+        let fleet = render(&mut app);
+        assert!(fleet.contains("1 CPU  ·  fleet") && fleet.contains("6 HBM  ·  fleet"));
+        press(&mut app, Char('F'));
+        press(&mut app, Char('a'));
+        assert!(render(&mut app).contains("5 SM  ·  selected"));
+        press(&mut app, Char('F'));
+        assert_eq!(render(&mut app), fleet);
+        for c in "cblue".chars() {
+            press(&mut app, Char(c));
+        }
+        press(&mut app, Enter);
+        press(&mut app, Char('a'));
+        let scoped = render(&mut app);
+        assert!(scoped.contains("│  demo-blue") && !scoped.contains("│  Fleet"));
+        press(&mut app, Char('c'));
+        press(&mut app, Home);
+        press(&mut app, Enter);
+        assert!(render(&mut app).contains("│  Fleet"));
+        assert!(app.aggregate);
+
+        for c in "12356".chars() {
+            press(&mut app, Char(c));
+        }
+        let cap = render(&mut app);
+        assert!(cap.contains("│ Fleet"));
+        press(&mut app, Char('a'));
+        let clusters = render(&mut app);
+        assert!(clusters.contains("│ demo-amber"));
+        let queue = |screen: &str| {
+            screen
+                .lines()
+                .skip_while(|l| !l.contains("8 Queue"))
+                .take(8)
+                .map(|l| l.chars().skip(82).collect::<String>())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(queue(&cap), queue(&clusters));
+    }
+
+    #[test]
     fn cancel_filter_restores_selection_even_after_refresh() {
         let mut app = app();
         press(&mut app, Down);
@@ -745,6 +792,47 @@ mod tests {
                 .unwrap()
                 .contains("no job selected")
         );
+    }
+
+    #[test]
+    fn resource_rows_page_with_graphs_and_switch_to_fleet_without_polling() {
+        let mut app = app();
+        let before = app.history.clone();
+        let theme = Theme::default();
+        let wide = snapshot(&mut app, &theme, 164, 69).unwrap();
+        for cluster in ["demo-amber", "demo-blue", "demo-hub", "demo-jade"] {
+            assert_eq!(wide.matches(&format!("│  {cluster}")).count(), 5);
+        }
+        let net = wide
+            .split_once("3 Network")
+            .unwrap()
+            .1
+            .split_once('╰')
+            .unwrap()
+            .0;
+        let hub = net.lines().find(|line| line.contains("demo-hub")).unwrap();
+        assert_eq!(hub.matches('—').count(), 2);
+        let first = snapshot(&mut app, &theme, 136, 38).unwrap();
+        assert_eq!(first.matches("│  demo-amber").count(), 5);
+        press(&mut app, Char(']'));
+        let second = snapshot(&mut app, &theme, 136, 38).unwrap();
+        assert_eq!(second.matches("│  demo-jade").count(), 5);
+        press(&mut app, Char('a'));
+        let fleet = snapshot(&mut app, &theme, 164, 69).unwrap();
+        assert!(fleet.contains("2 Memory · fleet") && fleet.contains("3 Network · fleet"));
+        assert!(!fleet.contains("│  demo-amber"));
+        assert_eq!(fleet.matches("│  Fleet").count(), 3);
+        assert!(fleet.contains("│ Fleet") && fleet.contains("10 / 104 GPUs"));
+        press(&mut app, Char('a'));
+        assert_eq!(snapshot(&mut app, &theme, 164, 69).unwrap(), wide);
+        assert_eq!(app.history, before);
+        for c in "145678".chars() {
+            press(&mut app, Char(c));
+        }
+        for (w, h) in [(30, 10), (45, 18), (70, 69), (136, 38)] {
+            let view = snapshot(&mut app, &theme, w, h).unwrap();
+            assert!(view.contains("2 Memory") && view.contains("3 Network"));
+        }
     }
 
     #[test]

@@ -168,7 +168,13 @@ fn history_rows(app: &App, height: usize) -> Vec<HistoryRow<'_>> {
     if height == 0 {
         return vec![];
     }
-    if app.cluster_graphs() {
+    if !app.focus && app.fleet() {
+        vec![HistoryRow {
+            name: "Fleet",
+            job: None,
+            selected: false,
+        }]
+    } else if app.cluster_graphs() {
         app.graph_clusters()
             .skip(app.graph_pages.index * height)
             .take(height)
@@ -240,8 +246,12 @@ fn heatmap(
         format!("selected  ·  {count}{page}")
     } else if app.focus {
         "no job selected".into()
-    } else if app.cluster_graphs() {
-        let mut title = format!("clusters{}", page_label(app, app.graph_pages.count > 1));
+    } else if app.cluster_graphs() || app.fleet() {
+        let mut title = if app.fleet() {
+            "fleet".to_owned()
+        } else {
+            format!("clusters{}", page_label(app, app.graph_pages.count > 1))
+        };
         if metric == 0 {
             title.push_str("  ·  % of task requests");
         }
@@ -281,11 +291,9 @@ fn heatmap(
             Span::raw(" ".repeat(width.saturating_sub(app.history.len()))),
         ];
         let reading = |frame: &crate::resources::Frame| {
-            match &row.job {
-                Some(key) => frame.jobs.get(key),
-                None => frame.clusters.get(row.name),
-            }
-            .and_then(|sample| sample.utilization[metric])
+            frame
+                .sample(row.job.as_ref(), app.cluster_graphs().then_some(row.name))
+                .and_then(|sample| sample.utilization[metric])
         };
         for frame in app
             .history

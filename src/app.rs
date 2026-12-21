@@ -69,13 +69,14 @@ pub struct App {
     pub vim_keys: bool,
     pub panels: HashSet<Panel>,
     pub recent: bool,
+    pub aggregate: bool,
     pub scope: Option<String>,
     pub views: crate::overview::Views,
     pub pending: VecDeque<HashMap<Option<String>, usize>>,
     pub scoped_count: usize,
     pub summary_pages: Pages,
     pub focus: bool,
-    pub overview_mode: crate::config::OverviewMode,
+    pub job_graphs: bool,
     pub graph_pages: Pages,
     pub tree: bool,
     pub folded: HashSet<Key>,
@@ -107,13 +108,14 @@ impl App {
             vim_keys: true,
             panels: Panel::ALL.into_iter().collect(),
             recent: false,
+            aggregate: false,
             scope: None,
             views: Default::default(),
             scoped_count: 0,
             pending: VecDeque::new(),
             summary_pages: Pages::default(),
             focus: false,
-            overview_mode: Default::default(),
+            job_graphs: false,
             graph_pages: Pages::default(),
             tree: false,
             folded: HashSet::new(),
@@ -155,8 +157,21 @@ impl App {
         self.panels.contains(&panel)
     }
 
+    pub fn fleet(&self) -> bool {
+        self.aggregate && self.scope.is_none()
+    }
+
     pub fn cluster_graphs(&self) -> bool {
-        !self.focus && self.overview_mode == crate::config::OverviewMode::Clusters
+        !self.focus && !self.fleet() && !self.job_graphs
+    }
+
+    pub fn can_aggregate(&self) -> bool {
+        !self.focus
+            && self.scope.is_none()
+            && self
+                .panels
+                .iter()
+                .any(|p| !matches!(p, Panel::Jobs | Panel::Queue))
     }
 
     pub fn graph_clusters(&self) -> impl Iterator<Item = &str> {
@@ -480,6 +495,11 @@ impl App {
                     {
                         self.panels.insert(panel);
                     }
+                }
+                Char('a') if self.can_aggregate() => {
+                    self.aggregate = !self.aggregate;
+                    self.graph_pages.index = 0;
+                    self.summary_pages.index = 0;
                 }
                 Char('w') if self.panels.contains(&Panel::Queue) => {
                     self.recent = !self.recent;

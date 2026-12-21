@@ -250,8 +250,11 @@ pub fn add_telemetry(
                 });
                 capacity.len() - 1
             });
-        capacity[i].sm = fleet_sm(nodes, Some(cluster), now).map(|(_, sm)| sm);
+        let sm = fleet_sm(nodes, Some(cluster), now);
+        capacity[i].sm = sm.map(|(_, sm)| sm);
+        capacity[i].sm_devices = sm.map_or(0, |(n, _)| n);
         capacity[i].hbm = percent(used, Some(total));
+        capacity[i].hbm_capacity = total;
     }
     capacity.sort_by(|a, b| a.cluster.cmp(&b.cluster));
 }
