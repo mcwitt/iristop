@@ -151,6 +151,13 @@ impl Column {
         }
     }
 
+    // Copy exactly the single-line value shown by Details before clipping.
+    pub fn detail(self, job: &Job) -> String {
+        let mut value = self.display(job);
+        value.retain(|c| !c.is_control());
+        value
+    }
+
     pub fn compare(self, a: &Job, b: &Job, descending: bool) -> Ordering {
         let order = match (self.value(a), self.value(b)) {
             (Some(Value::Text(x)), Some(Value::Text(y))) => {

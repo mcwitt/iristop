@@ -1,4 +1,5 @@
 mod app;
+mod clipboard;
 mod columns;
 mod config;
 mod data;
@@ -13,7 +14,7 @@ mod trace;
 mod ui;
 
 use anyhow::{Context, Result, bail};
-use app::App;
+use app::{Action, App};
 use clap::Parser;
 use crossterm::event::{self, Event, KeyEventKind};
 use ratatui::{Terminal, backend::TestBackend};
@@ -184,8 +185,15 @@ fn main() -> Result<()> {
                 && key.kind != KeyEventKind::Release
             {
                 let before = app.update_ms;
-                if app.input(key) {
-                    break;
+                match app.input(key) {
+                    Action::Quit => break,
+                    Action::Continue => {}
+                    Action::Copy(value) => {
+                        let status = settings.clipboard.copy(&value);
+                        if let app::Mode::Detail(detail) = &mut app.mode {
+                            detail.copy_status = Some(status);
+                        }
+                    }
                 }
                 if before != app.update_ms
                     && let Some(poller) = &updates
@@ -212,7 +220,10 @@ mod tests {
         app
     }
     fn press(app: &mut App, code: event::KeyCode) {
-        assert!(!app.input(KeyEvent::new(code, KeyModifiers::NONE)))
+        assert_eq!(
+            app.input(KeyEvent::new(code, KeyModifiers::NONE)),
+            Action::Continue
+        )
     }
     #[test]
     fn interval_keys_follow_steps_and_leave_filter_text_alone() {
@@ -391,7 +402,10 @@ mod tests {
         press(&mut app, Enter);
         assert_eq!(app.sort, Column::Gpus);
         press(&mut app, Char('c'));
-        assert!(!app.input(KeyEvent::new(Char('n'), KeyModifiers::CONTROL)));
+        assert_eq!(
+            app.input(KeyEvent::new(Char('n'), KeyModifiers::CONTROL)),
+            Action::Continue
+        );
         press(&mut app, Enter);
         assert_eq!(app.scope.as_deref(), Some("demo-amber"));
     }
@@ -685,11 +699,10 @@ mod tests {
             (false, "↑/↓", "←/→", "h/l", 'h'),
         ] {
             app.vim_keys = vim;
-            {
-                let key = Char(help);
+            for key in [Enter, Char(help)] {
                 press(&mut app, key);
                 let view = render(&mut app);
-                assert!(view.contains(&format!("{horizontal} ")));
+                assert!(view.contains(&format!("{horizontal} scroll")));
                 assert!(view.contains(vertical) && !view.contains(wrong));
                 press(&mut app, Esc);
             }
@@ -705,6 +718,51 @@ mod tests {
             );
             press(&mut app, Char('v'));
             assert!(render(&mut app).contains(&format!("{wrong} width")));
+            press(&mut app, Esc);
+        }
+    }
+
+    #[test]
+    fn details_copy_unclipped_value_and_scroll_only_the_selected_field() {
+        let mut app = app();
+        let theme = Theme::default();
+        let idx = app.rows[app.selected].0;
+        let long = "prefix-abcdefghijklmnopqrstuvwxyz-界-end";
+        app.jobs[idx].name = format!("{long}\r\n");
+        let y = KeyEvent::new(Char('y'), KeyModifiers::NONE);
+        let offset = |app: &App| match &app.mode {
+            app::Mode::Detail(detail) => detail.offset,
+            _ => panic!("expected details"),
+        };
+        for vim in [false, true] {
+            app.vim_keys = vim;
+            press(&mut app, Enter);
+            let view = snapshot(&mut app, &theme, 36, 12).unwrap();
+            assert!(view.contains("prefix-") && view.contains('…'));
+            press(&mut app, Char('l'));
+            assert_eq!(offset(&app), usize::from(vim));
+            press(&mut app, Char('h'));
+            assert_eq!(offset(&app), 0);
+            for _ in 0..60 {
+                press(&mut app, Right);
+            }
+            let view = snapshot(&mut app, &theme, 36, 12).unwrap();
+            let line = view.lines().find(|s| s.contains(" name ")).unwrap();
+            assert!(line.contains('‹') && line.contains("-end") && !line.contains("prefix"));
+            let end = offset(&app);
+            assert_eq!(app.input(y), Action::Copy(long.into()));
+            press(&mut app, Left);
+            assert_eq!(offset(&app), end - 1);
+            press(&mut app, Down);
+            assert_eq!(offset(&app), 0);
+            assert_eq!(
+                app.input(y),
+                Action::Copy(Column::User.detail(&app.jobs[idx]))
+            );
+            press(&mut app, Up);
+            press(&mut app, Right);
+            snapshot(&mut app, &theme, 96, 12).unwrap();
+            assert_eq!(offset(&app), 0);
             press(&mut app, Esc);
         }
     }

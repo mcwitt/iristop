@@ -76,6 +76,7 @@ This example uses [btop setting names](https://github.com/aristocratos/btop/blob
 cluster = "demo-amber"
 update_ms = 15000
 vim_keys = true
+clipboard = "auto"
 shown_boxes = "cpu gpu0 gpu1 mem net capacity queue proc"
 overview_mode = "clusters"
 proc_sorting = "gpus"
@@ -111,7 +112,9 @@ The cluster and column pickers share a built-in fuzzy search. Type immediately t
 | ← → and r | Cycle the enabled sort columns and reverse the order. Missing values sort last. |
 | f or / | Edit the live filter. Enter or ↓ accepts, Esc restores the previous filter and selected job if it is still present. Delete clears the text. Esc or Delete in the list clears the current filter, including a startup filter. Navigation letters are literal while typing. |
 | o or F2 | Choose columns. Move with ↑ ↓, resize with ← →, toggle with Space, sort by a column with Enter, close with Esc. |
-| Enter | Inspect one job. Use ↑ ↓ or PgUp PgDn to scroll and Esc to close. |
+| Enter | Inspect one job. Move between fields with ↑ ↓ or PgUp PgDn. Esc closes the popup. |
+| ← → in Details | Scroll the selected value horizontally. Vim keys also support h and l. |
+| y in Details | Copy the full selected value, including text outside the popup. |
 | e and Space | Toggle the parent/child job tree and fold or unfold a branch. Sorting applies within each group. |
 | + or =, − | Lengthen or shorten the update interval for this session. |
 | 1, 5, 6 | Toggle CPU, SM and HBM histories independently. |
@@ -124,6 +127,10 @@ The cluster and column pickers share a built-in fuzzy search. Type immediately t
 | [ and ] | Page through cluster histories or focused graphs. |
 | ? or F1 | Open Help. Use the same navigation keys as the job list to scroll. Esc closes it. |
 | q or Ctrl+C | Quit from the list. Ctrl+C works in any mode. |
+
+In Details, **y** copies the single-line field value without its label. With `clipboard = "auto"` (default), local sessions try `wl-copy` on Wayland, `xclip` or `xsel` on X11, or `pbcopy` on macOS. The Linux Nix package includes `wl-copy` and `xclip`. SSH sessions and sessions without a working desktop helper send [OSC 52](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html) to the terminal. “Sent to terminal” means the request was written. The terminal and any [multiplexer](https://github.com/tmux/tmux/wiki/Clipboard) must permit clipboard writes. iristop never reads the clipboard.
+
+Set `clipboard = "osc52"` to always target the terminal, for example when attaching remotely to a local tmux session. Set `clipboard = "system"` to use only the desktop of the machine running iristop. Both settings work in `programs.iristop.settings`.
 
 The header shows the selected interval. Press `+` or `=` for less frequent updates and `-` for more frequent updates. Live steps are 10, 15, 30, 60, 120, 300, 600, 900, 1800 and 3600 seconds. The demo starts at one second and also offers two and five seconds. Changes apply to the current wait and leave existing samples intact. Each graph column represents one sample, so the time between columns can vary.
 

@@ -3,9 +3,19 @@
   rustPlatform,
   makeWrapper,
   cloudflared,
+  stdenv,
+  wl-clipboard,
+  xclip,
 }:
 let
   manifest = (lib.importTOML ../Cargo.toml).package;
+  helpers = [
+    cloudflared
+  ]
+  ++ lib.optionals stdenv.hostPlatform.isLinux [
+    wl-clipboard
+    xclip
+  ];
 in
 rustPlatform.buildRustPackage {
   pname = manifest.name;
@@ -23,7 +33,7 @@ rustPlatform.buildRustPackage {
   cargoLock.lockFile = ../Cargo.lock;
   nativeBuildInputs = [ makeWrapper ];
   postInstall = ''
-    wrapProgram "$out/bin/iristop" --suffix PATH : ${lib.makeBinPath [ cloudflared ]}
+    wrapProgram "$out/bin/iristop" --suffix PATH : ${lib.makeBinPath helpers}
   '';
   meta = {
     inherit (manifest) description;

@@ -149,6 +149,29 @@ fn draw_picker(f: &mut Frame, app: &App, t: &Theme, picker: &Picker) -> usize {
     rows
 }
 
+// Clamp to the last full viewport, including after a resize or refresh.
+// Offsets count characters, widths count terminal cells.
+fn detail_window(value: &str, width: u16, offset: &mut usize) -> String {
+    if *offset != 0 {
+        let mut cells = 0;
+        let suffix = value
+            .chars()
+            .rev()
+            .take_while(|c| {
+                cells += c.width().unwrap_or(0);
+                cells <= width as usize
+            })
+            .count();
+        *offset = (*offset).min(value.chars().count() - suffix);
+    }
+    let start = value
+        .char_indices()
+        .nth(*offset)
+        .map_or(value.len(), |(byte, _)| byte);
+    let marker = if *offset == 0 { ' ' } else { '‹' };
+    format!("{marker}{}", clip(&value[start..], width))
+}
+
 pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
     let keys = app.navigation();
     let (movement, horizontal) = (keys.vertical, keys.horizontal);
@@ -158,20 +181,33 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
             app.overlay_rows = draw_picker(f, app, t, picker);
             return;
         }
-        Mode::Detail(index) => {
-            let Some(j) = app.current() else { return };
+        Mode::Detail(ref mut detail) => {
+            let Some(&(row, _)) = app.rows.get(app.selected) else {
+                return;
+            };
+            let job = &app.jobs[row];
+            let width = f.area().width.saturating_sub(15);
             for (i, c) in ALL.iter().enumerate() {
-                let value = clip(&c.display(j), f.area().width.saturating_sub(15));
-                let line = Line::from(format!(" {:<11} {value}", c.key()));
-                lines.push(if i == index {
+                let value = c.detail(job);
+                let selected = i == detail.index;
+                let shown = if selected {
+                    detail_window(&value, width, &mut detail.offset)
+                } else {
+                    format!(" {}", clip(&value, width))
+                };
+                let line = Line::from(format!(" {:<11}{shown}", c.key()));
+                lines.push(if selected {
                     line.bg(t.color("selected_bg")).fg(t.color("selected_fg"))
                 } else {
                     line
                 });
             }
+            let copy = detail.copy_status.unwrap_or("y copy");
             (
-                format!(" Details  ·  {movement} scroll  ·  Esc close "),
-                index,
+                format!(
+                    " Details  ·  {copy}  ·  {movement} field  ·  {horizontal} scroll  ·  Esc close "
+                ),
+                detail.index,
             )
         }
         Mode::Help(_) => {
@@ -193,12 +229,14 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
                     " c           Choose cluster for all panels",
                     " o or F2     Columns (Tab then v toggles Vim keys)",
                     " Tab         Switch between search and navigation in pickers",
-                    " Enter       Job details",
-                    " 1–8         Toggle panels",
                 ]
                 .into_iter()
                 .map(Line::from),
             );
+            lines.push(Line::from(format!(
+                " Enter       Job details (y copy, {horizontal} scroll a value)"
+            )));
+            lines.push(Line::from(" 1–8         Toggle panels"));
             for group in Panel::ALL.chunks(4) {
                 let labels = group
                     .iter()
@@ -261,6 +299,11 @@ pub(super) fn key_hints(app: &App, width: u16) -> String {
         return format!(
             " {movement} scroll   {} first/last   PgUp/PgDn page   Esc close ",
             keys.ends
+        );
+    }
+    if matches!(app.mode, Mode::Detail(_)) {
+        return format!(
+            " y copy   {horizontal} scroll   {movement} field   PgUp/PgDn page   Esc close "
         );
     }
     if let Mode::Picker(picker) = &app.mode {

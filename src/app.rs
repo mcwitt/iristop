@@ -18,7 +18,21 @@ pub enum Mode {
     },
     Picker(Picker),
     Help(usize),
-    Detail(usize),
+    Detail(Detail),
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Detail {
+    pub index: usize,
+    pub offset: usize,
+    pub copy_status: Option<&'static str>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Action {
+    Continue,
+    Quit,
+    Copy(String),
 }
 
 // Shared by the list and all scrollable overlays.
@@ -338,22 +352,22 @@ impl App {
         Navigation::new(self.vim_keys)
     }
 
-    pub fn input(&mut self, event: KeyEvent) -> bool {
+    pub fn input(&mut self, event: KeyEvent) -> Action {
         use K::*;
         if event.modifiers.contains(KeyModifiers::CONTROL) && event.code == Char('c') {
-            return true;
+            return Action::Quit;
         }
         let code = if event.modifiers.contains(KeyModifiers::ALT) {
-            return false;
+            return Action::Continue;
         } else if event.modifiers.contains(KeyModifiers::CONTROL) {
             if !matches!(self.mode, Mode::Picker(_)) {
-                return false;
+                return Action::Continue;
             }
             match event.code {
                 Char('n' | 'j') => Down,
                 Char('p' | 'k') => Up,
                 Char('u') => Delete,
-                _ => return false,
+                _ => return Action::Continue,
             }
         } else if self.typing() {
             event.code
@@ -372,32 +386,32 @@ impl App {
                         let restore = selection.take();
                         self.mode = Mode::List;
                         self.refresh(restore);
-                        return false;
+                        return Action::Continue;
                     }
                     Enter | Down => {
                         self.mode = Mode::List;
-                        return false;
+                        return Action::Continue;
                     }
                     Backspace => {
                         self.filter.pop();
                     }
                     Char(c) => self.filter.push(c),
                     Delete => self.filter.clear(),
-                    _ => return false,
+                    _ => return Action::Continue,
                 }
                 self.selected = 0;
                 self.refresh(None);
             }
             Mode::Picker(picker) => {
                 if picker.edit(code) {
-                    return false;
+                    return Action::Continue;
                 }
                 match code {
                     Esc | Char('q') | F(2) => self.mode = Mode::List,
                     Char('v') if picker.is_columns() => self.vim_keys = !self.vim_keys,
                     Enter => {
                         let Some(item) = picker.selected().cloned() else {
-                            return false;
+                            return Action::Continue;
                         };
                         self.mode = Mode::List;
                         match item {
@@ -420,7 +434,7 @@ impl App {
                     }
                     Char(' ') | Left | Right => {
                         let Some(&Item::Column(col)) = picker.selected() else {
-                            return false;
+                            return Action::Continue;
                         };
                         if code == Char(' ') {
                             if !self.columns.contains(&col) {
@@ -447,10 +461,27 @@ impl App {
                     ),
                 }
             }
-            Mode::Detail(i) => match code {
-                Esc | Enter | Char('q') => self.mode = Mode::List,
-                _ => navigate(code, i, ALL.len(), self.overlay_rows),
-            },
+            Mode::Detail(detail) => {
+                detail.copy_status = None;
+                match code {
+                    Esc | Enter | Char('q') => self.mode = Mode::List,
+                    Left => detail.offset = detail.offset.saturating_sub(1),
+                    Right => detail.offset = detail.offset.saturating_add(1),
+                    Char('y') => {
+                        let col = ALL[detail.index];
+                        if let Some(job) = self.current() {
+                            return Action::Copy(col.detail(job));
+                        }
+                    }
+                    _ => {
+                        let before = detail.index;
+                        navigate(code, &mut detail.index, ALL.len(), self.overlay_rows);
+                        if detail.index != before {
+                            detail.offset = 0;
+                        }
+                    }
+                }
+            }
             Mode::Help(offset) => match code {
                 Up | Down | Home | End | PageDown | PageUp => {
                     navigate(code, offset, usize::MAX, self.overlay_rows)
@@ -458,11 +489,11 @@ impl App {
                 _ => self.mode = Mode::List,
             },
             Mode::List => match code {
-                Char('q') => return true,
+                Char('q') => return Action::Quit,
                 Char('c') => self.open_clusters(),
                 Char('?') | F(1) => self.mode = Mode::Help(0),
                 Char('o') | F(2) => self.mode = Mode::Picker(Picker::columns()),
-                Enter if self.current().is_some() => self.mode = Mode::Detail(0),
+                Enter if self.current().is_some() => self.mode = Mode::Detail(Detail::default()),
                 Char('f' | '/') => {
                     self.mode = Mode::Filter {
                         previous: self.filter.clone(),
@@ -541,6 +572,6 @@ impl App {
         if sort != self.sort {
             self.refresh_rows();
         }
-        false
+        Action::Continue
     }
 }

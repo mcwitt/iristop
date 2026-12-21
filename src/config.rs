@@ -1,6 +1,7 @@
 use crate::{
     Args,
     app::App,
+    clipboard::Clipboard,
     columns::{Column, DEFAULT},
     panel::Panel,
     theme::Theme,
@@ -27,6 +28,7 @@ pub enum OverviewMode {
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub cluster: Option<String>,
+    pub clipboard: Clipboard,
     hub_host: Option<String>,
     hub_cluster: String,
     pub update_ms: u64,
@@ -48,6 +50,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             cluster: None,
+            clipboard: Clipboard::default(),
             hub_host: None,
             hub_cluster: "hub".into(),
             update_ms: 15000,
