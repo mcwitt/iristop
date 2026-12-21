@@ -1,32 +1,68 @@
 use super::*;
+use crate::picker::{Item, Picker};
 
-pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
-    let movement = if app.vim_keys { "j/k" } else { "↑/↓" };
+fn draw_picker(f: &mut Frame, app: &App, t: &Theme, picker: &Picker) -> usize {
+    let columns = picker.is_columns();
+    let area = f.area();
+    let w = area.width.min(80);
+    let stats = w >= 52 && !columns && area.height >= 8;
+    let headers = 1 + stats as u16;
+    let h = area
+        .height
+        .min(picker.items.len().min(16) as u16 + headers + 3);
+    let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
+    let rows = (h - headers - 3) as usize;
+    let title = if columns { "Columns" } else { "Cluster" };
+    let action = if columns { "Enter sort" } else { "Enter apply" };
+    let mode = if picker.typing { "search" } else { "navigate" };
     let mut lines = vec![];
-    let (title, focus) = match app.mode {
-        Mode::Clusters { ref choices, index } => {
-            let width = f.area().width.min(80).saturating_sub(2);
-            let stats = width >= 50;
-            let names = width.saturating_sub(if stats { 30 } else { 6 });
-            if stats {
-                lines.push(
-                    Line::from(format!(
-                        "     {:<n$} {:>8} {:>14}",
-                        "Cluster",
-                        "Jobs",
-                        "Free / total",
-                        n = names as usize
-                    ))
-                    .bold()
-                    .fg(t.color("title")),
-                );
-            }
-            for (i, scope) in choices.iter().enumerate() {
+    let count = format!("{} / {}", picker.hits.len(), picker.items.len());
+    let prompt = if picker.typing { "›" } else { "·" };
+    let cursor = if picker.typing { "▎" } else { "" };
+    let space = (w as usize).saturating_sub(9 + count.len());
+    let start = picker.query.chars().count().saturating_sub(space);
+    let query: String = picker.query.chars().skip(start).collect();
+    lines.push(
+        Line::from(format!(
+            " {prompt} {query}{cursor:<1} {:>pad$} ",
+            count,
+            pad = (w as usize).saturating_sub(query.chars().count() + 8)
+        ))
+        .bold()
+        .fg(t.color("hi_fg")),
+    );
+    let names = w.saturating_sub(if stats {
+        32
+    } else if columns {
+        14
+    } else {
+        8
+    });
+    if stats {
+        lines.push(
+            Line::from(format!(
+                "     {:<n$} {:>8} {:>14}",
+                "Cluster",
+                "Jobs",
+                "Free / total",
+                n = names as usize
+            ))
+            .bold()
+            .fg(t.color("title")),
+        );
+    }
+    let first = picker
+        .cursor
+        .saturating_sub(rows / 2)
+        .min(picker.hits.len().saturating_sub(rows));
+    for (pos, hit) in picker.hits.iter().enumerate().skip(first).take(rows) {
+        let item = &picker.items[hit.index];
+        let selected = pos == picker.cursor;
+        let mark = if selected { "›" } else { " " };
+        let (prefix, suffix) = match item {
+            Item::Cluster(scope) => {
                 let active = if scope == &app.scope { "●" } else { " " };
-                let cursor = if index == i { "›" } else { " " };
-                let name = clip(scope.as_deref().unwrap_or("All clusters"), names);
-                let mut label = format!(" {cursor} {active} {name:<n$}", n = names as usize);
-                if stats {
+                let stats = if stats {
                     let jobs = app
                         .jobs
                         .iter()
@@ -38,50 +74,96 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
                         .and_then(|v| v.slots())
                         .map(|s| format!("{} / {}", s.free, s.total))
                         .unwrap_or_else(|| "—".into());
-                    label.push_str(&format!(" {jobs:>8} {free:>14}"));
-                }
-                let line = Line::from(label);
-                lines.push(if i == index {
-                    line.bg(t.color("selected_bg"))
-                        .fg(t.color("selected_fg"))
-                        .bold()
+                    format!(" {jobs:>8} {free:>14}")
                 } else {
-                    line
-                });
+                    String::new()
+                };
+                (format!(" {mark} {active} "), stats)
             }
-            (
-                format!(" Cluster  ·  {movement} select  ·  Enter apply  ·  Esc cancel "),
-                index + stats as usize,
-            )
-        }
-        Mode::Columns(index) => {
-            for (i, c) in ALL.iter().enumerate() {
+            Item::Column(c) => {
                 let check = if app.columns.contains(c) { "×" } else { " " };
-                let line = Line::from(format!(
-                    " [{check}] {:<12} {:>3}   {}",
-                    c.key(),
-                    app.width(*c),
-                    c.title()
-                ));
-                lines.push(if index == i {
-                    line.bg(t.color("selected_bg"))
-                        .fg(t.color("selected_fg"))
-                        .bold()
-                } else {
-                    line
-                });
+                (
+                    format!(" {mark} [{check}] "),
+                    format!(" {:>3}", app.width(*c)),
+                )
             }
-            let (vim, resize) = if app.vim_keys {
-                ("on", "h/l")
-            } else {
-                ("off", "← →")
-            };
-            (
-                format!(
-                    " Columns   v Vim {vim}   {resize} width   Space toggle   Enter sort   Esc close "
-                ),
-                index,
-            )
+        };
+        let name = clip(&item.label(), names);
+        let mut spans = vec![Span::raw(prefix)];
+        let mut positions = hit.positions.iter().copied().peekable();
+        for (i, c) in name.chars().enumerate() {
+            let mut style = Style::new();
+            if positions.next_if_eq(&i).is_some() {
+                style = style.bold().underlined();
+                if !selected {
+                    style = style.fg(t.color("hi_fg"));
+                }
+            }
+            spans.push(Span::styled(c.to_string(), style));
+        }
+        spans.push(Span::raw(format!(
+            "{}{suffix}",
+            " ".repeat((names as usize).saturating_sub(name.chars().count()))
+        )));
+        let line = Line::from(spans);
+        lines.push(if selected {
+            line.bg(t.color("selected_bg"))
+                .fg(t.color("selected_fg"))
+                .bold()
+        } else {
+            line
+        });
+    }
+    if picker.hits.is_empty() {
+        lines.push(Line::from(" No matches").fg(t.color("inactive_fg")));
+    }
+    lines.resize(headers as usize + rows, Line::default());
+    let movement = if !picker.typing && app.vim_keys {
+        "j/k"
+    } else {
+        "↑/↓"
+    };
+    let switch = if picker.typing && app.vim_keys {
+        "Tab j/k"
+    } else if picker.typing {
+        "Tab navigate"
+    } else {
+        "Tab search"
+    };
+    let extra = if !columns {
+        "Ctrl-N/P move   Del clear"
+    } else if picker.typing {
+        "Space toggle   ←/→ width"
+    } else if app.vim_keys {
+        "Space toggle   h/l width   v Vim off"
+    } else {
+        "Space toggle   ←/→ width   v Vim on"
+    };
+    lines.push(
+        Line::from(format!(" {movement} move   {switch}   {extra}")).fg(t.color("graph_text")),
+    );
+    f.render_widget(Clear, rect);
+    f.render_widget(
+        Paragraph::new(lines)
+            .bg(t.color("main_bg"))
+            .fg(t.color("main_fg"))
+            .block(panel(
+                t,
+                format!(" {title} · {mode} · {action} · Esc close "),
+                "proc_box",
+            )),
+        rect,
+    );
+    rows
+}
+
+pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
+    let movement = if app.vim_keys { "j/k" } else { "↑/↓" };
+    let mut lines = vec![];
+    let (title, focus) = match app.mode {
+        Mode::Picker(ref picker) => {
+            app.overlay_rows = draw_picker(f, app, t, picker);
+            return;
         }
         Mode::Detail(index) => {
             let Some(j) = app.current() else { return };
@@ -105,7 +187,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
                     [
                         " j k         Down / up         g G First / last job",
                         " h l         Previous / next sort column     H Help",
-                        "             In columns, j k move and h l resize",
+                        "             In pickers, Tab enables j k and h l navigation",
                     ]
                     .into_iter()
                     .map(Line::from),
@@ -121,7 +203,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
                     "             user:ada gpus>=4 cpu<80 elapsed>5m",
                     "             sm:? finds jobs without a reading",
                     " c           Choose cluster for all panels",
-                    " o or F2     Columns (v toggles Vim keys inside)",
+                    " o or F2     Columns (Tab then v toggles Vim keys)",
                     " Enter       Job details",
                     " 1–8         Toggle panels",
                 ]
@@ -182,6 +264,14 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
 // Keep the same key names and order when toggling focus. Omit whole
 // hints at the right edge rather than clipping a key away from its action.
 pub(super) fn key_hints(app: &App, width: u16) -> String {
+    if let Mode::Picker(picker) = &app.mode {
+        return if picker.is_columns() {
+            " Enter sort   Esc close   Space toggle   ←/→ resize   Ctrl-U clear   Tab switch mode "
+                .into()
+        } else {
+            " Enter apply   Esc cancel   Ctrl-N/P move   Ctrl-U clear   Tab switch mode ".into()
+        };
+    }
     if matches!(app.mode, Mode::Filter { .. }) {
         return " Enter or ↓ apply   Esc cancel   Del clear ".into();
     }

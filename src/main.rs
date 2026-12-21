@@ -5,6 +5,7 @@ mod data;
 mod live;
 mod overview;
 mod panel;
+mod picker;
 mod resources;
 mod theme;
 mod trace;
@@ -302,6 +303,7 @@ mod tests {
     fn vim_column_picker_and_toggle() {
         let mut app = app();
         press(&mut app, Char('o'));
+        press(&mut app, Tab);
         press(&mut app, Char('j'));
         press(&mut app, Char('l'));
         assert_eq!(app.width(Column::User), 17);
@@ -344,6 +346,56 @@ mod tests {
     }
 
     #[test]
+    fn fuzzy_pickers_keep_input_literal_and_apply_the_matched_item() {
+        let mut app = app();
+        let theme = Theme::default();
+        for c in "cJd".chars() {
+            press(&mut app, Char(c));
+        }
+        let view = snapshot(&mut app, &theme, 90, 18).unwrap();
+        assert!(view.contains("Jd▎") && view.contains("›   demo-jade"));
+        demo_tick(&mut app, &data::demo().unwrap(), 1);
+        press(&mut app, Enter);
+        assert_eq!(app.scope.as_deref(), Some("demo-jade"));
+        for c in "czzz".chars() {
+            press(&mut app, Char(c));
+        }
+        press(&mut app, Enter);
+        assert!(
+            snapshot(&mut app, &theme, 30, 6)
+                .unwrap()
+                .contains("No matches")
+        );
+        assert_eq!(app.scope.as_deref(), Some("demo-jade"));
+        press(&mut app, Delete);
+        press(&mut app, Enter);
+        assert_eq!(app.scope, None);
+
+        for c in "ohBm".chars() {
+            press(&mut app, Char(c));
+        }
+        let before = app.width(Column::Hbm);
+        press(&mut app, Right);
+        assert_eq!(app.width(Column::Hbm), before + 1);
+        press(&mut app, Char(' '));
+        assert!(!app.columns.contains(&Column::Hbm));
+        press(&mut app, Enter);
+        assert_eq!(app.sort, Column::Hbm);
+        assert!(app.columns.contains(&Column::Hbm));
+
+        for c in "ogpus".chars() {
+            press(&mut app, Char(c));
+        }
+        assert!(app.vim_keys);
+        press(&mut app, Enter);
+        assert_eq!(app.sort, Column::Gpus);
+        press(&mut app, Char('c'));
+        assert!(!app.input(KeyEvent::new(Char('n'), KeyModifiers::CONTROL)));
+        press(&mut app, Enter);
+        assert_eq!(app.scope.as_deref(), Some("demo-amber"));
+    }
+
+    #[test]
     fn cancel_filter_restores_selection_even_after_refresh() {
         let mut app = app();
         press(&mut app, Down);
@@ -377,9 +429,9 @@ mod tests {
             press(&mut app, Char('o'));
             snapshot(&mut app, &theme, 80, 10).unwrap();
             press(&mut app, PageDown);
-            assert_eq!(app.mode, app::Mode::Columns(8));
+            assert!(matches!(&app.mode, app::Mode::Picker(p) if p.cursor == app.overlay_rows));
             press(&mut app, PageUp);
-            assert_eq!(app.mode, app::Mode::Columns(0));
+            assert!(matches!(&app.mode, app::Mode::Picker(p) if p.cursor == 0));
             press(&mut app, Esc);
         }
     }
@@ -730,6 +782,7 @@ mod tests {
                 && picker.contains("Free / total")
                 && picker.contains("Enter apply")
         );
+        press(&mut app, Tab);
         press(&mut app, Char('j'));
         press(&mut app, Enter);
         assert_eq!(app.scope.as_deref(), Some("demo-amber"));
@@ -755,6 +808,7 @@ mod tests {
         press(&mut app, Esc);
         assert_eq!(app.scope.as_deref(), Some("demo-amber"));
         press(&mut app, Char('c'));
+        press(&mut app, Tab);
         press(&mut app, Char('g'));
         press(&mut app, Enter);
         assert_eq!(app.scope, None);

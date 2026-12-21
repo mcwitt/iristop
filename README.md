@@ -20,7 +20,7 @@ hub_cluster = "demo-hub"
 
 `hub_host` is a DNS hostname without a scheme, port or path. `hub_cluster` is the cluster name used for the hub’s own jobs and defaults to `hub`. Keep deployment details in a private configuration. Nix-generated files are readable by other local users. Only load configuration files you trust. Leave credentials out of the file. iristop reads the cached Cloudflare Access token in memory for the configured HTTPS origin and sends it only to that same origin. Redirects are disabled. If your session expires, refresh it with your normal Iris login procedure. Demo mode works without a hub or login.
 
-Press **c** to choose a cluster for the whole dashboard. The picker shows job counts and free versus total GPUs on wider terminals. Use ↑ / ↓ or Vim j / k and press Enter to apply. Esc cancels. Choose **All clusters** at the top to reset. The header shows the active scope.
+Press **c** to choose a cluster for the whole dashboard. The picker shows job counts and free versus total GPUs on wider terminals. Type part of the name, use ↑ / ↓ to choose a match and press Enter to apply. Esc cancels. Choose **All clusters** at the top to reset. The header shows the active scope.
 
 The picker starts at the configured `cluster` or `--cluster` value and defaults to all reporting clusters. Switching reuses the latest poll and each cluster’s history, including its queue and resource samples. It leaves the startup configuration untouched. The job filter stays active within the selected cluster. It narrows the job list and any per-job graphs. Cluster histories and summary totals stay independent of the filter.
 
@@ -93,13 +93,15 @@ user = 20
 
 ## Keyboard
 
-iristop follows [btop's Vim bindings](https://github.com/aristocratos/btop/blob/v1.4.8/src/btop_input.cpp#L205-L219) and, unless configured in iristop, reads `vim_keys` from `$XDG_CONFIG_HOME/btop/btop.conf` (usually `~/.config/btop/btop.conf`). If the setting is absent, iristop enables Vim keys. Override it with `--vim-keys` or `--vim-keys=false`. To toggle for the current session, press `o`, then `v`, then Esc.
+iristop follows [btop's Vim bindings](https://github.com/aristocratos/btop/blob/v1.4.8/src/btop_input.cpp#L205-L219) and, unless configured in iristop, reads `vim_keys` from `$XDG_CONFIG_HOME/btop/btop.conf` (usually `~/.config/btop/btop.conf`). If the setting is absent, iristop enables Vim keys. Override it with `--vim-keys` or `--vim-keys=false`. To toggle for the current session, press `o`, Tab, `v`, then Esc.
 
-With Vim keys enabled, **j / k** move down / up, **h / l** cycle sort columns, and **g / G** jump to the first / last job. In the column picker, h / l adjust the width. Help moves from h to **H**. Arrow keys, ? and / work in both modes. Try `/gpus>=4` followed by Enter to see jobs using at least four GPUs.
+With Vim keys enabled, **j / k** move down / up, **h / l** cycle sort columns, and **g / G** jump to the first / last job. In a picker, press Tab first to use Vim navigation. Help moves from h to **H**. Arrow keys, ? and / work in both modes. Try `/gpus>=4` followed by Enter to see jobs using at least four GPUs.
+
+The cluster and column pickers share a built-in fuzzy search. Type immediately to narrow the list. For example, `c` then `jd` finds `demo-jade`, and `o` then `hbm` finds the HBM column. Matches are highlighted. Use ↑ / ↓ or Ctrl-P / Ctrl-N to move, Backspace to edit, and Delete or Ctrl-U to clear the query. Tab switches between typing and navigation. The job filter keeps its column predicates.
 
 | Key | Action |
 | --- | --- |
-| c | Choose a cluster for all panels. Home then Enter restores All clusters. |
+| c | Choose a cluster for all panels. With an empty query, Home then Enter restores All clusters. |
 | ↑ ↓, PgUp PgDn, Home End | Move the selection. A refresh keeps the same job selected when possible. |
 | ← → and r | Cycle the enabled sort columns and reverse the order. Missing values sort last. |
 | f or / | Edit the live filter. Enter or ↓ accepts, Esc restores the previous filter and selected job if it is still present. Delete clears the text. Esc or Delete in the list clears the current filter, including a startup filter. Navigation letters are literal while typing. |

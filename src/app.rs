@@ -2,6 +2,7 @@ use crate::{
     columns::{self, ALL, Column},
     data::{Job, Key},
     panel::Panel,
+    picker::{Item, Picker},
 };
 use crossterm::event::{KeyCode as K, KeyEvent, KeyModifiers};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -13,11 +14,7 @@ pub enum Mode {
         previous: String,
         selection: Option<Key>,
     },
-    Columns(usize),
-    Clusters {
-        choices: Vec<Option<String>>,
-        index: usize,
-    },
+    Picker(Picker),
     Help(usize),
     Detail(usize),
 }
@@ -210,10 +207,15 @@ impl App {
             choices.extend(frame.clusters.keys().cloned().map(Some));
         }
         let index = choices.iter().position(|c| c == &self.scope).unwrap_or(0);
-        self.mode = Mode::Clusters {
-            choices: choices.into_iter().collect(),
-            index,
-        };
+        let mut picker = Picker::new(choices.into_iter().map(Item::Cluster).collect(), index);
+        if let Mode::Picker(old) = &self.mode {
+            picker.typing = old.typing;
+            if !old.query.is_empty() {
+                picker.query.clone_from(&old.query);
+                picker.search();
+            }
+        }
+        self.mode = Mode::Picker(picker);
     }
 
     pub fn update(&mut self, update: crate::data::Update) {
@@ -232,7 +234,7 @@ impl App {
         self.history.push_back(resources);
         self.jobs = jobs;
         // A picker opened during startup should fill in on the first poll.
-        if self.history.len() == 1 && matches!(self.mode, Mode::Clusters { .. }) {
+        if self.history.len() == 1 && matches!(&self.mode, Mode::Picker(p) if !p.is_columns()) {
             self.open_clusters();
         }
         self.refresh(key);
@@ -305,7 +307,12 @@ impl App {
     // Filter text must remain literal.
     fn navigation_key(&self, event: KeyEvent) -> K {
         use K::*;
-        if !self.vim_keys || matches!(self.mode, Mode::Filter { .. }) {
+        if !self.vim_keys
+            || matches!(
+                &self.mode,
+                Mode::Filter { .. } | Mode::Picker(Picker { typing: true, .. })
+            )
+        {
             return event.code;
         }
         match event.code {
@@ -325,13 +332,21 @@ impl App {
         if event.modifiers.contains(KeyModifiers::CONTROL) && event.code == Char('c') {
             return true;
         }
-        if event
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
+        let code = if event.modifiers.contains(KeyModifiers::ALT) {
             return false;
-        }
-        let code = self.navigation_key(event);
+        } else if event.modifiers.contains(KeyModifiers::CONTROL) {
+            if !matches!(self.mode, Mode::Picker(_)) {
+                return false;
+            }
+            match event.code {
+                Char('n' | 'j') => Down,
+                Char('p' | 'k') => Up,
+                Char('u') => Delete,
+                _ => return false,
+            }
+        } else {
+            self.navigation_key(event)
+        };
         let sort = self.sort;
         match &mut self.mode {
             Mode::Filter {
@@ -360,53 +375,65 @@ impl App {
                 self.selected = 0;
                 self.refresh(None);
             }
-            Mode::Clusters { choices, index } => match code {
-                Enter => {
-                    let next = choices[*index].clone();
-                    self.mode = Mode::List;
-                    if self.scope != next {
-                        let selected = self.current().map(Job::key);
-                        self.scope = next;
-                        self.summary_pages.index = 0;
-                        self.graph_pages.index = 0;
-                        self.selected = 0;
-                        self.refresh(selected);
-                    }
+            Mode::Picker(picker) => {
+                if picker.edit(code) {
+                    return false;
                 }
-                Esc | Char('q' | 'c') => self.mode = Mode::List,
-                _ => navigate(code, index, choices.len(), self.overlay_rows),
-            },
-            Mode::Columns(i) => match code {
-                Char('v') => self.vim_keys = !self.vim_keys,
-                Left | Right => {
-                    let col = ALL[*i];
-                    let width = self.widths.entry(col).or_insert_with(|| col.width());
-                    let new = if code == Left { *width - 1 } else { *width + 1 };
-                    if col.width_range().contains(&new) {
-                        *width = new;
-                    }
-                }
-                Char(' ') => {
-                    let col = ALL[*i];
-                    if !self.columns.contains(&col) {
-                        self.columns.push(col)
-                    } else if self.columns.len() > 1 {
-                        self.columns.retain(|&c| c != col);
-                        if col == self.sort {
-                            self.sort = self.columns[0]
+                match code {
+                    Esc | Char('q') | F(2) => self.mode = Mode::List,
+                    Char('v') if picker.is_columns() => self.vim_keys = !self.vim_keys,
+                    Enter => {
+                        let Some(item) = picker.selected().cloned() else {
+                            return false;
+                        };
+                        self.mode = Mode::List;
+                        match item {
+                            Item::Cluster(next) if self.scope != next => {
+                                let selected = self.current().map(Job::key);
+                                self.scope = next;
+                                self.summary_pages.index = 0;
+                                self.graph_pages.index = 0;
+                                self.selected = 0;
+                                self.refresh(selected);
+                            }
+                            Item::Cluster(_) => {}
+                            Item::Column(col) => {
+                                self.sort = col;
+                                if !self.columns.contains(&col) {
+                                    self.columns.push(col);
+                                }
+                            }
                         }
                     }
-                }
-                Enter => {
-                    self.sort = ALL[*i];
-                    if !self.columns.contains(&self.sort) {
-                        self.columns.push(self.sort)
+                    Char(' ') | Left | Right => {
+                        let Some(&Item::Column(col)) = picker.selected() else {
+                            return false;
+                        };
+                        if code == Char(' ') {
+                            if !self.columns.contains(&col) {
+                                self.columns.push(col);
+                            } else if self.columns.len() > 1 {
+                                self.columns.retain(|&c| c != col);
+                                if col == self.sort {
+                                    self.sort = self.columns[0];
+                                }
+                            }
+                        } else {
+                            let width = self.widths.entry(col).or_insert_with(|| col.width());
+                            let new = if code == Left { *width - 1 } else { *width + 1 };
+                            if col.width_range().contains(&new) {
+                                *width = new;
+                            }
+                        }
                     }
-                    self.mode = Mode::List;
+                    _ => navigate(
+                        code,
+                        &mut picker.cursor,
+                        picker.hits.len(),
+                        self.overlay_rows,
+                    ),
                 }
-                Esc | Char('q' | 'o') | F(2) => self.mode = Mode::List,
-                _ => navigate(code, i, ALL.len(), self.overlay_rows),
-            },
+            }
             Mode::Detail(i) => match code {
                 Esc | Enter | Char('q') => self.mode = Mode::List,
                 _ => navigate(code, i, ALL.len(), self.overlay_rows),
@@ -421,7 +448,7 @@ impl App {
                 Char('q') => return true,
                 Char('c') => self.open_clusters(),
                 Char('?' | 'h') | F(1) => self.mode = Mode::Help(0),
-                Char('o') | F(2) => self.mode = Mode::Columns(0),
+                Char('o') | F(2) => self.mode = Mode::Picker(Picker::columns()),
                 Enter if self.current().is_some() => self.mode = Mode::Detail(0),
                 Char('f' | '/') => {
                     self.mode = Mode::Filter {
