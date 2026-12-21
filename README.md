@@ -32,7 +32,7 @@ Press **a** in the all-cluster overview to switch panels **1, 2, 3, 5, 6 and 7**
 
 ## Read the summaries
 
-**7 Capacity** shows one row per GPU cluster or one fleet total. The meter and **Used** show the fraction of advertised GPUs held by admitted work. **Free** counts GPUs available without preemption. Available cards can be spread across nodes or device types, so a particular job may still have to wait. **SM** and **HBM** measure activity and memory occupancy across reporting nodes, including idle ones. A full cluster can have low SM activity.
+**7 Capacity** shows one row per GPU cluster or one fleet total. The meter and **Used** show the fraction of advertised GPUs held by admitted work. **Free GPUs** shows free/total. For example, `8/64` means 8 of the 64 advertised GPUs are available without preemption. Available cards can be spread across nodes or device types, so a particular job may still have to wait. **SM** and **HBM** measure activity and memory occupancy across reporting nodes, including idle ones. A full cluster can have low SM activity.
 
 **8 Queue** groups jobs with pending tasks by priority band. **GPUs** counts only outstanding requests. For each job, iristop takes the age of its oldest pending task, measured from submission or the previous attempt’s finish on retry. **p50** is the median of those job ages. **Oldest** is the longest. A job with many tasks gets the same weight as a small job. These ages describe work waiting now and do not predict when a new job will start.
 

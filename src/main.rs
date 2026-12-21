@@ -829,6 +829,38 @@ mod tests {
     }
 
     #[test]
+    fn capacity_shows_free_over_total_in_cluster_and_fleet_views() {
+        let mut app = app();
+        for c in "12356".chars() {
+            press(&mut app, Char(c));
+        }
+        let render = |app: &mut App, width| snapshot(app, &Theme::default(), width, 36).unwrap();
+        for width in [30, 78, 80, 136] {
+            let view = render(&mut app, width);
+            assert!(view.contains("Used Free GPUs"));
+            assert!(view.contains("6/84") && view.contains("0/12"));
+            if width >= 78 {
+                assert!(view.contains("Free GPUs   SM  HBM"));
+            }
+        }
+        press(&mut app, Char('a'));
+        assert!(render(&mut app, 80).contains("10/104"));
+        press(&mut app, Char('a'));
+        let clusters = &mut app.views.get_mut(&None).unwrap().capacity;
+        clusters[0].slots = Some(overview::Slots {
+            free: 12345,
+            total: 20000,
+        });
+        clusters[1].slots = None;
+        let view = render(&mut app, 80);
+        assert!(view.contains("38% 12345/20000"));
+        assert!(
+            view.lines()
+                .any(|line| line.contains("demo-blue") && line.matches('—').count() >= 2)
+        );
+    }
+
+    #[test]
     fn summaries_toggle_page_and_ignore_job_filters() {
         let mut app = app();
         let theme = Theme::default();

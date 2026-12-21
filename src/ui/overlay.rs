@@ -248,6 +248,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
             lines.extend(
                 [
                     " a           Toggle fleet totals for utilization and capacity",
+                    " Free GPUs   Available without preemption / total advertised GPUs",
                     " w           Queue waits or recent starts",
                     " u           Group by band, user × band, or job by longest wait",
                     " , / .       Previous / next summary page",

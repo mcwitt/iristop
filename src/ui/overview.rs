@@ -1,5 +1,5 @@
 use super::*;
-use crate::overview::{Grouping, Queue};
+use crate::overview::{Grouping, Queue, Slots};
 
 fn wait(ms: Option<i64>) -> String {
     let Some(ms) = ms else { return "—".into() };
@@ -47,24 +47,33 @@ fn capacity(app: &App, t: &Theme, w: usize, rows: usize, page: usize) -> Vec<Lin
         &app.overview().capacity
     };
     let w = w.saturating_sub(1);
+    let label = "Free GPUs";
+    let ratio = |s: Slots| format!("{}/{}", s.free, s.total);
+    let free = 1 + data
+        .iter()
+        .filter_map(|c| c.slots)
+        .map(|s| ratio(s).len())
+        .max()
+        .unwrap_or(0)
+        .max(label.len());
+    // Keep the full ratio and a readable cluster name on narrow panels.
+    let metrics = w >= 8 + 6 + free + 10;
+    let fixed = 6 + free + if metrics { 10 } else { 0 };
     let name = data
         .iter()
         .map(|c| c.cluster.chars().count() + 1)
         .max()
         .unwrap_or(12)
         .clamp(12, 32)
-        .min(w.saturating_sub(21));
-    let free = (w / 8).clamp(5, 9).min(w.saturating_sub(name + 16));
-    let bar = w.saturating_sub(name + free + 16);
+        .min(w.saturating_sub(fixed));
+    let bar = w.saturating_sub(name + fixed);
+    let extra = if metrics { "   SM  HBM" } else { "" };
     let mut lines = vec![
         Line::from(format!(
-            " {:<name$}{:bar$}{:>5}{:>free$}{:>5}{:>5}",
+            " {:<name$}{:bar$}{:>5}{label:>free$}{extra}",
             if app.fleet() { "Scope" } else { "Cluster" },
             "",
             "Used",
-            "Free",
-            "SM",
-            "HBM"
         ))
         .fg(t.color("title"))
         .bold(),
@@ -94,13 +103,12 @@ fn capacity(app: &App, t: &Theme, w: usize, rows: usize, page: usize) -> Vec<Lin
             });
         }
         spans.push(pct(t, used));
-        let n = c
-            .slots
-            .map(|s| s.free.to_string())
-            .unwrap_or_else(|| "—".into());
+        let n = c.slots.map(ratio).unwrap_or_else(|| "—".into());
         spans.push(Span::raw(format!("{n:>free$}")));
-        spans.push(pct(t, c.sm));
-        spans.push(pct(t, c.hbm));
+        if metrics {
+            spans.push(pct(t, c.sm));
+            spans.push(pct(t, c.hbm));
+        }
         lines.push(Line::from(spans));
     }
     lines
