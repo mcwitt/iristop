@@ -118,29 +118,21 @@ fn draw_picker(f: &mut Frame, app: &App, t: &Theme, picker: &Picker) -> usize {
         lines.push(Line::from(" No matches").fg(t.color("inactive_fg")));
     }
     lines.resize(headers as usize + rows, Line::default());
-    let movement = if !picker.typing && app.vim_keys {
-        "j/k"
+    let keys = app.navigation();
+    let switch = if picker.typing {
+        format!("Tab {} navigate", app.preferred_navigation().vertical)
     } else {
-        "↑/↓"
+        "Tab search".into()
     };
-    let switch = if picker.typing && app.vim_keys {
-        "Tab j/k"
-    } else if picker.typing {
-        "Tab navigate"
+    let extra = if columns {
+        let toggle = if picker.typing { "" } else { keys.toggle };
+        format!("Space toggle   {} width   {toggle}", keys.horizontal)
     } else {
-        "Tab search"
-    };
-    let extra = if !columns {
-        "Ctrl-N/P move   Del clear"
-    } else if picker.typing {
-        "Space toggle   ←/→ width"
-    } else if app.vim_keys {
-        "Space toggle   h/l width   v Vim off"
-    } else {
-        "Space toggle   ←/→ width   v Vim on"
+        "Ctrl-N/P move   Del clear".into()
     };
     lines.push(
-        Line::from(format!(" {movement} move   {switch}   {extra}")).fg(t.color("graph_text")),
+        Line::from(format!(" {} move   {switch}   {extra}", keys.vertical))
+            .fg(t.color("graph_text")),
     );
     f.render_widget(Clear, rect);
     f.render_widget(
@@ -158,7 +150,8 @@ fn draw_picker(f: &mut Frame, app: &App, t: &Theme, picker: &Picker) -> usize {
 }
 
 pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
-    let movement = if app.vim_keys { "j/k" } else { "↑/↓" };
+    let keys = app.navigation();
+    let (movement, horizontal) = (keys.vertical, keys.horizontal);
     let mut lines = vec![];
     let (title, focus) = match app.mode {
         Mode::Picker(ref picker) => {
@@ -182,21 +175,16 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
             )
         }
         Mode::Help(_) => {
-            if app.vim_keys {
-                lines.extend(
-                    [
-                        " j k         Down / up         g G First / last job",
-                        " h l         Previous / next sort column     H Help",
-                        "             In pickers, Tab enables j k and h l navigation",
-                    ]
-                    .into_iter()
-                    .map(Line::from),
-                );
-            }
+            lines.push(Line::from(format!(
+                " {movement:<11} Select a job      {} First / last    PgUp PgDn",
+                keys.ends
+            )));
+            lines.push(Line::from(format!(
+                " {horizontal:<11} Sort by previous / next enabled column"
+            )));
+            lines.push(Line::from(format!(" {} / ? / F1  Help", keys.help)));
             lines.extend(
                 [
-                    " ↑ ↓         Select a job      Home End PgUp PgDn",
-                    " ← →         Sort by previous / next enabled column",
                     " + / -       Longer / shorter update interval",
                     " r           Reverse order     e Tree     Space Fold",
                     " f or /      Filter            Del Clear     Esc Cancel / clear list filter",
@@ -204,6 +192,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
                     "             sm:? finds jobs without a reading",
                     " c           Choose cluster for all panels",
                     " o or F2     Columns (Tab then v toggles Vim keys)",
+                    " Tab         Switch between search and navigation in pickers",
                     " Enter       Job details",
                     " 1–8         Toggle panels",
                 ]
@@ -227,7 +216,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
                     " F           Focus tasks, GPUs and hosts, including per-GPU NVLink",
                     " [ ]         Previous / next cluster or focused graph page",
                     " ·           No sample         — Value unavailable",
-                    " q           Quit              ? Help",
+                    " q           Quit",
                 ]
                 .into_iter()
                 .map(Line::from),
@@ -266,29 +255,33 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
 // Keep the same key names and order when toggling focus. Omit whole
 // hints at the right edge rather than clipping a key away from its action.
 pub(super) fn key_hints(app: &App, width: u16) -> String {
+    let keys = app.navigation();
+    let (movement, horizontal) = (keys.vertical, keys.horizontal);
+    if matches!(app.mode, Mode::Help(_)) {
+        return format!(
+            " {movement} scroll   {} first/last   PgUp/PgDn page   Esc close ",
+            keys.ends
+        );
+    }
     if let Mode::Picker(picker) = &app.mode {
         return if picker.is_columns() {
-            " Enter sort   Esc close   Space toggle   ←/→ resize   Ctrl-U clear   Tab switch mode "
-                .into()
+            format!(
+                " Enter sort   Esc close   Space toggle   {horizontal} resize   Ctrl-U clear   Tab switch mode "
+            )
         } else {
-            " Enter apply   Esc cancel   Ctrl-N/P move   Ctrl-U clear   Tab switch mode ".into()
+            format!(" Enter apply   Esc cancel   {movement} move   Ctrl-U clear   Tab switch mode ")
         };
     }
     if matches!(app.mode, Mode::Filter { .. }) {
         return " Enter or ↓ apply   Esc cancel   Del clear ".into();
     }
-    let (movement, sort, help) = if app.vim_keys {
-        ("j/k move", "h/l sort", "H help")
-    } else {
-        ("↑/↓ move", "←/→ sort", "h help")
-    };
     let toggle = if app.focus { "F overview" } else { "F focus" };
     let mut line = String::new();
     for hint in [
         "c cluster",
-        movement,
+        &format!("{movement} move"),
         toggle,
-        help,
+        &format!("{} help", keys.help),
         if app.graph_pages.count > 1 {
             "[ ] pages"
         } else {
@@ -317,12 +310,12 @@ pub(super) fn key_hints(app: &App, width: u16) -> String {
         } else {
             ""
         },
-        sort,
+        &format!("{horizontal} sort"),
         "o columns",
         "1–8 panels",
         "r reverse",
         "e tree",
-        if app.vim_keys { "g/G first/last" } else { "" },
+        &format!("{} first/last", keys.ends),
     ] {
         if hint.is_empty() {
             continue;

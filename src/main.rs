@@ -2,6 +2,7 @@ mod app;
 mod columns;
 mod config;
 mod data;
+mod keys;
 mod live;
 mod overview;
 mod panel;
@@ -672,6 +673,39 @@ mod tests {
                 assert_eq!(app.mode, app::Mode::Help(0));
                 press(&mut app, Esc);
             }
+        }
+    }
+
+    #[test]
+    fn navigation_hints_follow_input_mode_across_overlays() {
+        let mut app = app();
+        let render = |app: &mut App| snapshot(app, &Theme::default(), 120, 44).unwrap();
+        for (vim, vertical, horizontal, wrong, help) in [
+            (true, "j/k", "h/l", "←/→", 'H'),
+            (false, "↑/↓", "←/→", "h/l", 'h'),
+        ] {
+            app.vim_keys = vim;
+            {
+                let key = Char(help);
+                press(&mut app, key);
+                let view = render(&mut app);
+                assert!(view.contains(&format!("{horizontal} ")));
+                assert!(view.contains(vertical) && !view.contains(wrong));
+                press(&mut app, Esc);
+            }
+            press(&mut app, Char('o'));
+            let search = render(&mut app);
+            assert!(search.contains("↑/↓ move") && search.contains("←/→ resize"));
+            press(&mut app, Tab);
+            let navigate = render(&mut app);
+            assert!(navigate.contains(&format!("{vertical} move")));
+            assert!(navigate.contains(&format!("{horizontal} width")));
+            assert!(
+                navigate.contains(&format!("{horizontal} resize")) && !navigate.contains(wrong)
+            );
+            press(&mut app, Char('v'));
+            assert!(render(&mut app).contains(&format!("{wrong} width")));
+            press(&mut app, Esc);
         }
     }
 

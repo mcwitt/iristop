@@ -1,6 +1,7 @@
 use crate::{
     columns::{self, ALL, Column},
     data::{Job, Key},
+    keys::Navigation,
     overview::Grouping,
     panel::Panel,
     picker::{Item, Picker},
@@ -322,27 +323,19 @@ impl App {
         self.refresh(self.current().map(Job::key));
     }
 
-    // Filter text must remain literal.
-    fn navigation_key(&self, event: KeyEvent) -> K {
-        use K::*;
-        if !self.vim_keys
-            || matches!(
-                &self.mode,
-                Mode::Filter { .. } | Mode::Picker(Picker { typing: true, .. })
-            )
-        {
-            return event.code;
-        }
-        match event.code {
-            Char('h') => Left,
-            Char('l') => Right,
-            Char('j') => Down,
-            Char('k') => Up,
-            Char('g') => Home,
-            Char('G') => End,
-            Char('H') => F(1),
-            other => other,
-        }
+    fn typing(&self) -> bool {
+        matches!(
+            &self.mode,
+            Mode::Filter { .. } | Mode::Picker(Picker { typing: true, .. })
+        )
+    }
+
+    pub fn navigation(&self) -> Navigation {
+        Navigation::new(self.vim_keys && !self.typing())
+    }
+
+    pub fn preferred_navigation(&self) -> Navigation {
+        Navigation::new(self.vim_keys)
     }
 
     pub fn input(&mut self, event: KeyEvent) -> bool {
@@ -362,8 +355,10 @@ impl App {
                 Char('u') => Delete,
                 _ => return false,
             }
+        } else if self.typing() {
+            event.code
         } else {
-            self.navigation_key(event)
+            self.navigation().translate(event.code)
         };
         let sort = self.sort;
         match &mut self.mode {
@@ -465,7 +460,7 @@ impl App {
             Mode::List => match code {
                 Char('q') => return true,
                 Char('c') => self.open_clusters(),
-                Char('?' | 'h') | F(1) => self.mode = Mode::Help(0),
+                Char('?') | F(1) => self.mode = Mode::Help(0),
                 Char('o') | F(2) => self.mode = Mode::Picker(Picker::columns()),
                 Enter if self.current().is_some() => self.mode = Mode::Detail(0),
                 Char('f' | '/') => {
