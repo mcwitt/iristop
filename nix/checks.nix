@@ -64,6 +64,17 @@ let
 in
 {
   inherit package;
+  queue = pkgs.runCommand "iristop-queue" { } ''
+    cat ${../tests/queue.sql} ${../src/sql/queue.sql} \
+      | ${pkgs.duckdb}/bin/duckdb -batch -bail -csv -noheader -nullvalue NULL > rows
+    sort rows > "$out"
+    diff -u - "$out" <<'EOF'
+    amber,heartbeat,NULL,1,NULL,NULL,NULL
+    amber,pending,batch,1,4,30000,/ada/train
+    blue,heartbeat,NULL,1,NULL,NULL,NULL
+    blue,pending,batch,1,4,5000,/ada/train
+    EOF
+  '';
   modules =
     assert builtins.elem package home.home.packages;
     assert builtins.elem package os.environment.systemPackages;
