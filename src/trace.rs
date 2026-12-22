@@ -50,18 +50,15 @@ fn append<T: Copy>(previous: &mut [Trace<T>], current: &mut [Trace<T>]) {
 
 pub fn advance(previous: &mut [Job], jobs: &mut [Job]) {
     let mut old: HashMap<_, _> = previous.iter_mut().map(|j| (j.key(), j)).collect();
+    let mut empty = Job::default();
     for job in jobs {
-        let (tasks, gpus) = match old.remove(&job.key()) {
-            Some(prev) => (
-                prev.task_traces.as_mut_slice(),
-                prev.gpu_traces.as_mut_slice(),
-            ),
-            None => (&mut [][..], &mut [][..]),
-        };
-        // Preserve labels through brief gaps in whole-node attribution.
+        let prev = old.remove(&job.key()).unwrap_or(&mut empty);
+        // A shared grid has more traces than the allocation. Keep the scope
+        // with its labels through brief gaps, only on the original hosts.
         if job.gpu_traces.is_empty()
-            && job.gpus == Some(gpus.len() as u64)
-            && gpus.iter().any(|t| {
+            && job.gpus == prev.gpus
+            && job.hosts == prev.hosts
+            && prev.gpu_traces.iter().any(|t| {
                 t.history
                     .iter()
                     .rev()
@@ -69,13 +66,15 @@ pub fn advance(previous: &mut [Job], jobs: &mut [Job]) {
                     .any(|v| *v != Gpu::default())
             })
         {
-            job.gpu_traces = gpus
+            job.shared_gpus = prev.shared_gpus;
+            job.gpu_traces = prev
+                .gpu_traces
                 .iter()
                 .map(|t| Trace::new(t.id.clone(), t.label.clone(), Gpu::default()))
                 .collect();
         }
-        append(tasks, &mut job.task_traces);
-        append(gpus, &mut job.gpu_traces);
+        append(&mut prev.task_traces, &mut job.task_traces);
+        append(&mut prev.gpu_traces, &mut job.gpu_traces);
     }
 }
 
@@ -146,6 +145,37 @@ pub fn simulate(job: &mut Job, tick: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_gpu_labels_survive_gaps_only_on_the_same_hosts() {
+        let job = |host: &str| Job {
+            hosts: vec![host.into()],
+            gpus: Some(1),
+            ..Default::default()
+        };
+        let mut previous = [job("a")];
+        previous[0].shared_gpus = true;
+        for id in ["0", "1"] {
+            previous[0].gpu_traces.push(Trace::new(
+                id.into(),
+                id.into(),
+                Gpu {
+                    sm: Some(40.),
+                    ..Default::default()
+                },
+            ));
+        }
+        advance(&mut [], &mut previous);
+        let mut gap = [job("a")];
+        advance(&mut previous, &mut gap);
+        assert!(gap[0].shared_gpus);
+        assert_eq!(gap[0].gpu_traces.len(), 2);
+        assert_eq!(gap[0].gpu_traces[0].value, Gpu::default());
+        let mut moved = [job("b")];
+        advance(&mut gap, &mut moved);
+        assert!(moved[0].gpu_traces.is_empty());
+        assert!(!moved[0].shared_gpus);
+    }
 
     #[test]
     fn gpu_history_keeps_bounded_gaps_and_never_crosses_allocations() {

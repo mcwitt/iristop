@@ -1,6 +1,6 @@
 use crate::trace::{Gpu, Trace};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::Cursor,
 };
 
@@ -65,6 +65,8 @@ pub struct Job {
     pub retries: Option<u64>,
     pub nodes: Option<u64>,
     pub gpus: Option<u64>,
+    // GPU readings cover all devices on the job's hosts, including unallocated ones.
+    pub shared_gpus: bool,
     pub tasks: u64,
     pub running: u64,
     pub cpu: Option<f64>,
@@ -321,7 +323,7 @@ pub fn assemble(
             let running = active.len() as u64;
             let complete =
                 rows.len() as u64 == p.num_tasks && rows.iter().all(|r| r.attempt_id.is_some());
-            let mut machines = HashSet::new();
+            let mut machines = BTreeSet::new();
             let has_nodes = active.iter().all(|r| match r.node.as_deref() {
                 Some(n) if !n.is_empty() => {
                     machines.insert(n);
@@ -390,8 +392,9 @@ pub fn assemble(
                     .and_then(|v| percent(v / 1024., job.ram.map(|n| n * running as f64)));
                 job.peak = total(|s| s.memory_peak_mb).map(|v| v / 1024.);
             }
-            // DCGM is physical-device telemetry. Only attribute whole machines,
-            // with a complete, fresh reading after the current attempt started.
+            // DCGM has no task-to-device mapping. Use every GPU on each host,
+            // and flag the whole result if any host is only partly allocated
+            // to this job. Conflicting claims and stale samples still fail closed.
             if is_gpu && has_nodes && fresh && running > 0 {
                 let mut allocation = HashMap::new();
                 // Number nodes in order of the first running task on each.
@@ -406,16 +409,17 @@ pub fn assemble(
                 let readings: Option<Vec<_>> = allocation
                     .iter()
                     .map(|(&name, &(count, start, _))| {
-                        let n = hardware.get(&(p.cluster.as_str(), name))?;
+                        let key = (p.cluster.as_str(), name);
+                        let n = hardware.get(&key)?;
                         (count > 0
-                            && claims.get(&(p.cluster.as_str(), name)) == Some(&count)
-                            && count == n.devices
+                            && *claims.get(&key)? <= n.devices
                             && n.sampled >= start
                             && now - n.sampled <= 120_000)
                             .then_some(*n)
                     })
                     .collect();
                 if let Some(mut g) = readings {
+                    job.shared_gpus = g.iter().any(|n| allocation[n.node.as_str()].0 < n.devices);
                     g.sort_by_key(|n| allocation[n.node.as_str()].2);
                     for (ordinal, n) in g.iter().enumerate() {
                         let start = allocation[n.node.as_str()].1;
@@ -489,7 +493,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn individual_gpus_are_sorted_and_require_exclusive_placement() {
+    fn individual_gpus_are_sorted_and_shared_hosts_include_every_device() {
         let mut placements: Vec<Placement> =
             decode(include_bytes!("../fixtures/jobs.json")).unwrap();
         let samples: Vec<Sample> = decode(include_bytes!("../fixtures/tasks.json")).unwrap();
@@ -517,6 +521,7 @@ mod tests {
             .collect();
         let nodes = group_devices(rows);
         let job = assemble(&placements, &samples, &nodes, DEMO_NOW).remove(0);
+        assert!(!job.shared_gpus);
         assert_eq!(job.sm, Some(60.));
         assert_eq!(job.busy, Some(95.));
         assert_eq!(job.hbm, Some(25.));
@@ -528,7 +533,15 @@ mod tests {
         assert_eq!(job.gpu_traces[0].value.link, [Some(0.), Some(10.)]);
         placements[0].accelerators_per_task = Some(2);
         let shared = assemble(&placements, &samples, &nodes, DEMO_NOW).remove(0);
-        assert!(shared.gpu_traces.is_empty());
+        assert!(shared.shared_gpus);
+        assert_eq!(shared.gpus, Some(2));
+        assert_eq!(shared.gpu_traces.len(), 4);
+        assert_eq!(
+            (shared.sm, shared.hbm, shared.busy),
+            (job.sm, job.hbm, job.busy)
+        );
+        assert_eq!(shared.gpu_traces[3].value.link, [Some(3.), Some(13.)]);
+        assert_eq!(shared.copy, None);
     }
 
     #[test]
@@ -616,9 +629,17 @@ mod tests {
         assert_eq!((stale.sm, stale.cpu, stale.hbm), (None, None, None));
         nodes[0].devices = 8;
         let shared = first(&jobs, &tasks, &nodes, DEMO_NOW);
-        assert_eq!((shared.sm, shared.cpu), (None, Some(64.)));
-        nodes[0].devices = 6;
+        assert!(shared.shared_gpus);
+        assert_eq!((shared.sm, shared.cpu), (Some(96.), Some(64.)));
         jobs[10].node = jobs[0].node.clone();
+        jobs[10].accelerators_per_task = Some(2);
+        let shared = first(&jobs, &tasks, &nodes, DEMO_NOW);
+        assert!(shared.shared_gpus);
+        assert_eq!(shared.sm, Some(96.));
+        nodes[0].sampled = DEMO_NOW - 121_000;
+        assert!(first(&jobs, &tasks, &nodes, DEMO_NOW).sm.is_none());
+        nodes[0].sampled = DEMO_NOW;
+        nodes[0].devices = 6;
         assert!(first(&jobs, &tasks, &nodes, DEMO_NOW).sm.is_none());
         tasks[0].sampled = jobs[0].attempt_start.unwrap() - 1;
         assert!(first(&jobs, &tasks, &nodes, DEMO_NOW).cpu.is_none());

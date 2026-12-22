@@ -97,10 +97,12 @@ fn percent_line<T: Copy>(
     t: &Theme,
     metric: usize,
     width: usize,
-) -> Line<'static> {
+    shared: bool,
+) -> (Line<'static>, bool) {
     let scale = ["cpu", "gpu", "used"][metric];
     let label_width = if metric == 0 { 4 } else { 6 };
-    let available = width.saturating_sub(label_width + 9);
+    let digits = if shared { 5 } else { 4 };
+    let available = width.saturating_sub(label_width + 5 + digits);
     let samples = &trace.history;
     let mut parts = vec![
         Span::styled(
@@ -116,34 +118,47 @@ fn percent_line<T: Copy>(
             .map(|&v| spark(t, scale, read(v))),
     );
     let value = read(trace.value);
-    let percent = value
-        .map(|v| format!("{v:.0}%"))
-        .unwrap_or_else(|| "—".into());
+    let (percent, starred) = percentage(value, shared);
     let color = value
         .map(|v| t.gradient(scale, v))
         .unwrap_or(t.color("inactive_fg"));
     parts.push(Span::styled(
-        format!(" {percent:>4} "),
+        format!(" {percent:>digits$} "),
         Style::new().fg(color).bold(),
     ));
-    Line::from(parts)
+    (Line::from(parts), starred)
 }
 
-fn draw_grid(f: &mut Frame, area: Rect, app: &App, t: &Theme, metric: usize, grid: Grid) {
-    let Some(job) = app.current() else { return };
+// Only values actually rendered in this frame contribute to the footer.
+fn percentage(value: Option<f64>, shared: bool) -> (String, bool) {
+    match value {
+        Some(v) if shared => (format!("{v:.0}%*"), true),
+        Some(v) => (format!("{v:.0}%"), false),
+        None => ("—".into(), false),
+    }
+}
+
+fn draw_grid(f: &mut Frame, area: Rect, app: &App, t: &Theme, metric: usize, grid: Grid) -> bool {
+    let Some(job) = app.current() else {
+        return false;
+    };
+    let shared = job.shared_gpus;
+    let mut starred = false;
     for (index, cell) in grid.cells(app, area, trace_count(job, metric)) {
         let width = cell.width as usize;
-        let mut line = match metric {
-            0 => percent_line(&job.task_traces[index], |v| v, t, metric, width),
-            1 => percent_line(&job.gpu_traces[index], |v| v.sm, t, metric, width),
-            _ => percent_line(&job.gpu_traces[index], |v| v.hbm, t, metric, width),
+        let (mut line, marked) = match metric {
+            0 => percent_line(&job.task_traces[index], |v| v, t, metric, width, false),
+            1 => percent_line(&job.gpu_traces[index], |v| v.sm, t, metric, width, shared),
+            _ => percent_line(&job.gpu_traces[index], |v| v.hbm, t, metric, width, shared),
         };
         if cell.right() < area.right() {
             line.spans
                 .push(Span::styled("│", Style::new().fg(t.color("div_line"))));
         }
+        starred |= marked;
         f.render_widget(line, cell);
     }
+    starred
 }
 
 pub(super) fn page_label(app: &App, paged: bool) -> String {
@@ -161,6 +176,7 @@ pub(super) fn page_label(app: &App, paged: bool) -> String {
 struct HistoryRow<'a> {
     name: &'a str,
     job: Option<crate::data::Key>,
+    shared_gpus: bool,
     selected: bool,
 }
 
@@ -172,6 +188,7 @@ fn history_rows(app: &App, height: usize) -> Vec<HistoryRow<'_>> {
         vec![HistoryRow {
             name: "Fleet",
             job: None,
+            shared_gpus: false,
             selected: false,
         }]
     } else if app.cluster_graphs() {
@@ -181,6 +198,7 @@ fn history_rows(app: &App, height: usize) -> Vec<HistoryRow<'_>> {
             .map(|name| HistoryRow {
                 name,
                 job: None,
+                shared_gpus: false,
                 selected: false,
             })
             .collect()
@@ -196,6 +214,7 @@ fn history_rows(app: &App, height: usize) -> Vec<HistoryRow<'_>> {
                 HistoryRow {
                     name: &job.name,
                     job: Some(job.key()),
+                    shared_gpus: job.shared_gpus,
                     selected: index == app.selected,
                 }
             })
@@ -203,10 +222,10 @@ fn history_rows(app: &App, height: usize) -> Vec<HistoryRow<'_>> {
     }
 }
 
-pub(super) fn draw(f: &mut Frame, areas: [Rect; 3], app: &App, t: &Theme, grid: [Grid; 4]) {
+pub(super) fn draw(f: &mut Frame, areas: [Rect; 3], app: &App, t: &Theme, grid: [Grid; 4]) -> bool {
     // All three graphs share the same summary rows, regardless of grid sizes.
     let Some(area) = areas.iter().find(|a| a.height > 0) else {
-        return;
+        return false;
     };
     let height = if app.focus {
         1
@@ -214,11 +233,13 @@ pub(super) fn draw(f: &mut Frame, areas: [Rect; 3], app: &App, t: &Theme, grid: 
         area.height.saturating_sub(2) as usize
     };
     let rows = history_rows(app, height);
+    let mut starred = false;
     for (metric, area) in areas.into_iter().enumerate() {
         if area.height > 0 {
-            heatmap(f, area, app, t, metric, grid[metric], &rows);
+            starred |= heatmap(f, area, app, t, metric, grid[metric], &rows);
         }
     }
+    starred
 }
 
 fn heatmap(
@@ -229,7 +250,7 @@ fn heatmap(
     metric: usize,
     grid: Grid,
     rows: &[HistoryRow<'_>],
-) {
+) -> bool {
     let label = Panel::GRAPHS[metric];
     let (scale, outline) = [("cpu", "cpu_box"), ("gpu", "gpu_box"), ("used", "gpu_box")][metric];
     let scope = if app.focus
@@ -243,7 +264,12 @@ fn heatmap(
             _ => format!("{n} GPUs  ·  node.gpu"),
         };
         let page = page_label(app, grid.capacity() > 0 && n > grid.capacity());
-        format!("selected  ·  {count}{page}")
+        let scope = if metric != 0 && job.shared_gpus {
+            "shared nodes"
+        } else {
+            "selected"
+        };
+        format!("{scope}  ·  {count}{page}")
     } else if app.focus {
         "no job selected".into()
     } else if app.cluster_graphs() || app.fleet() {
@@ -262,8 +288,9 @@ fn heatmap(
     let block = panel(t, format!(" {label}  ·  {scope}  ·  old ──▶ now "), outline);
     let inner = block.inner(area);
     f.render_widget(block, area);
+    let mut starred = false;
     if app.focus {
-        draw_grid(
+        starred |= draw_grid(
             f,
             Rect::new(
                 inner.x,
@@ -302,16 +329,16 @@ fn heatmap(
         {
             cells.push(spark(t, scale, reading(frame)).bg(t.color("meter_bg")));
         }
-        let current = app
-            .history
-            .back()
-            .and_then(reading)
-            .map(|v| format!("{v:.0}%"))
-            .unwrap_or_else(|| "—".into());
+        let (current, marked) = percentage(
+            app.history.back().and_then(reading),
+            metric != 0 && row.shared_gpus,
+        );
+        starred |= marked;
         cells.push(Span::styled(format!(" {current:>5}"), style.bold()));
         f.render_widget(
             Line::from(cells),
             Rect::new(inner.x, inner.y + y as u16, inner.width, 1),
         );
     }
+    starred
 }

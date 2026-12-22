@@ -333,6 +333,8 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App, t: &Theme, panels: Pane
             } else {
                 "job hosts · per-GPU data unavailable"
             }
+        } else if app.focus && app.current().is_some_and(|j| j.shared_gpus) {
+            "shared nodes"
         } else if app.focus {
             "job hosts"
         } else if app.scope.is_some() {
@@ -409,7 +411,12 @@ fn nvlink(f: &mut Frame, area: Rect, app: &App, t: &Theme, grid: Grid) {
     } else {
         format!("peak {}", rate(peak))
     };
-    let title = format!(" NVLink per GPU{page} · ↓ RX  ↑ TX · {label} · node.gpu ");
+    let scope = if job.shared_gpus {
+        " · shared nodes"
+    } else {
+        ""
+    };
+    let title = format!(" NVLink per GPU{scope}{page} · ↓ RX  ↑ TX · {label} · node.gpu ");
     let [heading, inner] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
     f.render_widget(Line::from(title).fg(t.color("title")).bold(), heading);

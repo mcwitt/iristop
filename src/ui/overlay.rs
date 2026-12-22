@@ -195,7 +195,8 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
                 } else {
                     format!(" {}", clip(&value, width))
                 };
-                let line = Line::from(format!(" {:<11}{shown}", c.key()));
+                let scope = if c.shared(job) { " (shared nodes)" } else { "" };
+                let line = Line::from(format!(" {:<11}{shown}{scope}", c.key()));
                 lines.push(if selected {
                     line.bg(t.color("selected_bg")).fg(t.color("selected_fg"))
                 } else {
@@ -257,6 +258,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
                     " F           Focus tasks, GPUs and hosts, including per-GPU NVLink",
                     " [ ]         Previous / next cluster or focused graph page",
                     " ·           No sample         — Value unavailable",
+                    " *           All GPUs on the job's nodes, including other jobs and idle GPUs",
                     " q           Quit",
                 ]
                 .into_iter()

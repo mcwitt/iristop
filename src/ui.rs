@@ -100,7 +100,7 @@ fn visible(app: &App, width: u16) -> Vec<(Column, u16)> {
     result
 }
 
-fn table(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
+fn table(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) -> bool {
     let arrow = if app.descending { "↓" } else { "↑" };
     let cols = visible(app, area.width.saturating_sub(2));
     let hidden = app.columns.len() - cols.len();
@@ -132,24 +132,35 @@ fn table(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             .fg(t.color("inactive_fg")),
             inner,
         );
-        return;
+        return false;
     }
     let header = Row::new(cols.iter().map(|&(c, _)| {
         Cell::from(c.title()).fg(t.color(if c == app.sort { "hi_fg" } else { "title" }))
     }))
     .bold();
     let start = (app.selected + 1).saturating_sub(app.job_rows);
+    let mut starred = false;
     let rows = app
         .rows
         .iter()
         .enumerate()
         .skip(start)
-        .take(app.job_rows)
+        .take(inner.height.saturating_sub(1) as usize)
         .map(|(i, &(idx, depth))| {
             let j = &app.jobs[idx];
             let sel = i == app.selected;
             let row = Row::new(cols.iter().map(|&(col, w)| {
                 let mut s = col.display(j);
+                if col.shared(j) {
+                    starred = true;
+                    // Never clip the marker off a narrow GPU column.
+                    if s.len() > w as usize {
+                        s = s.replace("%*", "*");
+                    }
+                    if s.len() > w as usize {
+                        s = "*".into();
+                    }
+                }
                 if app.tree && col == Column::Name {
                     let marker = if app.folded.contains(&j.key()) {
                         "▸ "
@@ -190,6 +201,7 @@ fn table(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         Table::new(rows, cols.iter().map(|p| Constraint::Length(p.1))).header(header),
         inner,
     );
+    starred
 }
 
 pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
@@ -337,7 +349,7 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
         ]),
         top,
     );
-    graphs::draw(f, [cpu, sm, hbm], app, t, grid);
+    let mut starred = graphs::draw(f, [cpu, sm, hbm], app, t, grid);
     if let Some(panels) = panels {
         resources::draw(f, hosts, app, t, panels, grid[3]);
     } else if height > 2 {
@@ -345,7 +357,7 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
     }
     overview::draw(f, summaries, app, t);
     if app.shows(Panel::Jobs) {
-        table(f, body, app, t)
+        starred |= table(f, body, app, t);
     } else if app.panels.is_empty() {
         f.render_widget(Paragraph::new(" Press 1–8 to show a panel"), body);
     }
@@ -371,6 +383,16 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
         )
     };
     f.render_widget(Line::from(info).fg(t.color("hi_fg")), filter);
+    let help = if starred {
+        let legend = "  * = shared ";
+        let [hints, right] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(legend.len() as u16)])
+                .areas(help);
+        f.render_widget(Line::from(legend).fg(t.color("hi_fg")), right);
+        hints
+    } else {
+        help
+    };
     f.render_widget(
         Line::from(overlay::key_hints(app, help.width)).fg(t.color("graph_text")),
         help,

@@ -141,12 +141,17 @@ impl Column {
         }
     }
 
+    pub fn shared(self, job: &Job) -> bool {
+        job.shared_gpus && matches!(self, Sm | Hbm | Busy | Copy) && self.value(job).is_some()
+    }
+
     pub fn display(self, job: &Job) -> String {
         match self.value(job) {
             None => "—".to_owned(),
             Some(Value::Text(text)) => text.to_owned(),
             Some(Value::Number(n)) => match self {
                 Elapsed => duration(n as u64),
+                _ if self.shared(job) => format!("{n:.0}%*"),
                 Sm | Cpu | Mem | Hbm | Copy | Busy => format!("{n:.0}%"),
                 Cores | Ram | Peak => format!("{n:.1}"),
                 _ => n.to_string(),
@@ -229,6 +234,26 @@ mod tests {
         }
         assert!(ALL.starts_with(DEFAULT));
         assert!(DEFAULT.iter().map(|col| col.width() + 1).sum::<u16>() <= 125);
+    }
+
+    #[test]
+    fn only_present_gpu_percentages_are_starred() {
+        let job = Job {
+            shared_gpus: true,
+            sm: Some(49.8),
+            busy: Some(100.),
+            copy: Some(0.),
+            cpu: Some(25.),
+            mem: Some(75.),
+            ..Default::default()
+        };
+        assert_eq!(Sm.display(&job), "50%*");
+        assert_eq!(Busy.display(&job), "100%*");
+        assert_eq!(Copy.display(&job), "0%*");
+        assert_eq!(Hbm.display(&job), "—");
+        assert_eq!(Cpu.display(&job), "25%");
+        assert_eq!(Mem.display(&job), "75%");
+        assert!("sm:* sm<50 hbm:?".parse::<Filter>().unwrap().matches(&job));
     }
 
     #[test]

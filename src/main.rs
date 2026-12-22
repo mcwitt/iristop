@@ -614,6 +614,98 @@ mod tests {
         assert!(parse_width("unknown=12").is_err());
     }
     #[test]
+    fn shared_legend_follows_visible_job_cells() {
+        let mut app = app();
+        app.panels = [panel::Panel::Jobs].into();
+        app.columns = vec![Column::Name, Column::Gpus, Column::Sm, Column::Cpu];
+        let idx = app.rows[1].0;
+        app.jobs[idx].shared_gpus = true;
+        app.jobs[idx].sm = Some(100.);
+        let render = |app: &mut App, width| snapshot(app, &Theme::default(), width, 7).unwrap();
+        // Only the selected row fits. An offscreen star needs no legend.
+        assert!(!render(&mut app, 80).contains("* = shared"));
+        press(&mut app, Down);
+        for width in [30, 44, 80] {
+            let view = render(&mut app, width);
+            assert!(
+                view.lines().last().unwrap().ends_with(" * = shared"),
+                "{view}"
+            );
+            assert!(view.contains("100%*"));
+            assert_eq!(view.matches('*').count(), 2);
+        }
+        assert!(
+            !snapshot(&mut app, &Theme::default(), 80, 6)
+                .unwrap()
+                .contains("* = shared")
+        );
+        app.widths.insert(Column::Sm, 4);
+        assert!(render(&mut app, 80).contains("100*"));
+        app.columns.retain(|c| *c != Column::Sm);
+        assert!(!render(&mut app, 80).contains("* = shared"));
+        app.columns.push(Column::Sm);
+        app.jobs[idx].sm = None;
+        assert!(!render(&mut app, 80).contains("* = shared"));
+        app.jobs[idx].sm = Some(0.);
+        for c in "/gpus>50".chars() {
+            press(&mut app, Char(c));
+        }
+        assert!(!render(&mut app, 80).contains("* = shared"));
+    }
+
+    #[test]
+    fn shared_focus_labels_physical_gpus_and_keeps_cpu_task_specific() {
+        let mut app = app();
+        let idx = app.rows[0].0;
+        app.jobs[idx].shared_gpus = true;
+        app.jobs[idx].gpus = Some(30);
+        app.focus = true;
+        let view = snapshot(&mut app, &Theme::default(), 136, 60).unwrap();
+        assert!(view.contains("1 CPU  ·  selected  ·  10 tasks"));
+        assert!(view.contains("5 SM  ·  shared nodes  ·  60 GPUs"));
+        assert!(view.contains("6 HBM  ·  shared nodes  ·  60 GPUs"));
+        assert!(view.contains("NVLink per GPU · shared nodes"));
+        assert_eq!(view.matches("* = shared").count(), 1);
+        app.panels = [panel::Panel::Sm, panel::Panel::Hbm].into();
+        for width in [30, 80, 136] {
+            let focus = snapshot(&mut app, &Theme::default(), width, 24).unwrap();
+            assert_eq!(focus.matches("* = shared").count(), 1, "{focus}");
+            assert_eq!(focus.matches("00.0").count(), 2);
+            for line in focus
+                .lines()
+                .filter(|l| l.contains("00.0") || l.contains("› "))
+            {
+                assert!(line.contains("%*"), "{line}");
+            }
+        }
+        // Even without an aggregate, a single visible GPU can need the legend.
+        app.panels = [panel::Panel::Sm].into();
+        let key = app.jobs[idx].key();
+        app.history
+            .back_mut()
+            .unwrap()
+            .jobs
+            .get_mut(&key)
+            .unwrap()
+            .utilization[1] = None;
+        let render = |app: &mut App| snapshot(app, &Theme::default(), 80, 20).unwrap();
+        assert!(render(&mut app).contains("* = shared"));
+        for gpu in &mut app.jobs[idx].gpu_traces {
+            gpu.value.sm = None;
+        }
+        assert!(!render(&mut app).contains("* = shared"));
+        app.panels = [panel::Panel::Cpu].into();
+        assert!(
+            !snapshot(&mut app, &Theme::default(), 80, 20)
+                .unwrap()
+                .contains("* = shared")
+        );
+        press(&mut app, Enter);
+        let view = snapshot(&mut app, &Theme::default(), 136, 60).unwrap();
+        assert!(view.contains("%* (shared nodes)"));
+    }
+
+    #[test]
     fn focus_retains_history_and_pages_all_grids() {
         let mut app = app();
         let demo = data::demo().unwrap();
