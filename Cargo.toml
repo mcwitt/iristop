@@ -20,5 +20,8 @@ toml = "0.9"
 tui-input = { version = "0.13", default-features = false, features = ["crossterm"] }
 unicode-width = "0.2"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "0.38", features = ["fs"] }
+
 [profile.dev]
 debug = 0

@@ -3,6 +3,7 @@ mod clipboard;
 mod columns;
 mod config;
 mod data;
+mod history;
 mod keys;
 mod live;
 mod overview;
@@ -134,6 +135,9 @@ fn main() -> Result<()> {
         print!("{}", snapshot(&mut app, &theme, 136, height)?);
         return Ok(());
     }
+    if settings.search_history {
+        app.search_history = history::History::load(args.demo);
+    }
     let start = Instant::now();
     let mut last_demo = start;
     let mut last_success = None;
@@ -175,7 +179,7 @@ fn main() -> Result<()> {
                     Action::Quit => break,
                     Action::Continue => {}
                     Action::Copy(value) => {
-                        app.copy_status = Some(settings.clipboard.copy(&value));
+                        app.notice = Some(settings.clipboard.copy(&value));
                     }
                 }
                 if before != app.update_ms
@@ -293,7 +297,7 @@ mod tests {
         for c in "user:kai".chars() {
             press(&mut app, Char(c));
         }
-        press(&mut app, Down);
+        press(&mut app, Enter);
         assert!(matches!(app.mode, app::Mode::List));
         assert_eq!(app.rows.len(), 2);
     }
@@ -359,6 +363,67 @@ mod tests {
         assert!(matches!(app.mode, app::Mode::List));
         assert!(app.filter.text().is_empty());
         assert_eq!(app.selected, selected);
+    }
+
+    #[test]
+    fn history_previews_restore_the_draft_and_only_enter_records_queries() {
+        let mut app = app();
+        for value in ["user:kai", "sm>80"] {
+            press(&mut app, Delete);
+            for c in format!("/{value}").chars() {
+                press(&mut app, Char(c));
+            }
+            press(&mut app, Enter);
+        }
+        press(&mut app, Char('f'));
+        press(&mut app, Up);
+        assert_eq!(app.filter.text(), "user:kai");
+        assert_eq!(app.rows.len(), 2);
+        press(&mut app, Up);
+        assert_eq!(app.filter.text(), "user:kai");
+        press(&mut app, Down);
+        assert_eq!(app.filter.text(), "sm>80");
+        press(&mut app, Esc);
+        press(&mut app, Char('k'));
+        assert_eq!(app.filter.text(), "user:kai");
+        press(&mut app, Char('j'));
+        assert_eq!(app.filter.text(), "sm>80");
+        press(&mut app, Char('k'));
+        press(&mut app, Esc);
+        assert_eq!(app.filter.text(), "sm>80");
+        assert_eq!(app.search_history.get(0), Some("sm>80"));
+
+        app.vim_keys = false;
+        press(&mut app, Delete);
+        for c in "/jk".chars() {
+            press(&mut app, Char(c));
+        }
+        press(&mut app, Left);
+        app.input(KeyEvent::new(Char('p'), KeyModifiers::CONTROL));
+        assert_eq!(app.filter.text(), "sm>80");
+        press(&mut app, Backspace);
+        app.input(KeyEvent::new(Char('n'), KeyModifiers::CONTROL));
+        press(&mut app, Char('!'));
+        assert!(
+            matches!(&app.mode, app::Mode::Filter { input, .. } if input.line.value() == "j!k")
+        );
+        press(&mut app, Esc);
+        for c in "/![".chars() {
+            press(&mut app, Char(c));
+        }
+        press(&mut app, Enter);
+        press(&mut app, Up);
+        press(&mut app, Down);
+        assert!(matches!(
+            &app.mode,
+            app::Mode::Filter { error: Some(_), .. }
+        ));
+        press(&mut app, Esc);
+        press(&mut app, Char('/'));
+        press(&mut app, Enter);
+        assert_eq!(app.search_history.get(0), Some("sm>80"));
+        assert_eq!(app.search_history.get(1), Some("user:kai"));
+        assert_eq!(app.search_history.get(2), None);
     }
 
     #[test]
@@ -939,13 +1004,13 @@ mod tests {
                 assert_eq!(app.input(y), Action::Copy(id.into()));
                 assert_eq!(app.current().unwrap().id, id);
                 assert!(matches!(app.mode, app::Mode::List));
-                app.copy_status = Some("Sent to terminal");
+                app.notice = Some("Sent to terminal");
                 let view = snapshot(&mut app, &Theme::default(), 30, 12).unwrap();
                 assert!(view.contains("Sent to terminal"));
             }
         }
         press(&mut app, Char('/'));
-        assert_eq!(app.copy_status, None);
+        assert_eq!(app.notice, None);
         for c in "user=xyz".chars() {
             press(&mut app, Char(c));
         }

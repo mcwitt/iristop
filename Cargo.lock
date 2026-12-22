@@ -965,6 +965,7 @@ dependencies = [
  "ratatui",
  "regex",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "toml",

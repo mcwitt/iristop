@@ -203,7 +203,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
                     line
                 });
             }
-            let copy = app.copy_status.unwrap_or("y copy");
+            let copy = app.notice.unwrap_or("y copy");
             (
                 format!(
                     " Details  ·  {copy}  ·  {movement} field  ·  {horizontal} scroll  ·  Esc close "
@@ -225,9 +225,10 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
                     " + / -       Longer / shorter update interval",
                     " r           Reverse order     e Tree     Space Fold",
                     " f or /      Edit filter       Enter apply     Ctrl-G cancel",
+                    "             ↑/↓ history   Ctrl-P/N previous/next   Down restores draft",
                     "             Arrows move   Ctrl-arrows word   Home/End   Del   Ctrl-U clear",
                     if app.vim_keys {
-                        "             Esc normal   h/l b/w 0/$ x D   i/a I/A insert   Esc cancel"
+                        "             Esc normal  k/j recall  h/l b/w 0/$ x D  i/a insert  Esc cancel"
                     } else {
                         "             Esc cancels and restores the original filter and selection"
                     },
@@ -332,18 +333,45 @@ pub(super) fn key_hints(app: &App, width: u16) -> String {
             return format!(" Invalid regex · {message}   Ctrl-G cancel ");
         }
         return if input.normal {
-            " Enter apply   Esc cancel   h/l move   b/w word   x delete   i/a insert "
+            fit(
+                width,
+                &[
+                    "Enter apply",
+                    "k/j history",
+                    "Esc cancel",
+                    "h/l move",
+                    "b/w word",
+                    "i/a insert",
+                ],
+            )
         } else if app.vim_keys {
-            " Enter apply   Esc normal   Ctrl-G cancel   ←/→ move   Ctrl-U clear "
+            fit(
+                width,
+                &[
+                    "Enter apply",
+                    "↑/↓ history",
+                    "Esc normal",
+                    "Ctrl-G cancel",
+                    "←/→ move",
+                    "Ctrl-U clear",
+                ],
+            )
         } else {
-            " Enter apply   Esc cancel   ←/→ move   Ctrl-U clear "
-        }
-        .into();
+            fit(
+                width,
+                &[
+                    "Enter apply",
+                    "↑/↓ history",
+                    "Esc cancel",
+                    "←/→ move",
+                    "Ctrl-U clear",
+                ],
+            )
+        };
     }
     let toggle = if app.focus { "F overview" } else { "F focus" };
-    let mut line = String::new();
-    for hint in [
-        app.copy_status.unwrap_or(""),
+    let hints: &[&str] = &[
+        app.notice.unwrap_or(""),
         "c cluster",
         &format!("{movement} move"),
         toggle,
@@ -387,7 +415,13 @@ pub(super) fn key_hints(app: &App, width: u16) -> String {
         "r reverse",
         "e tree",
         &format!("{} first/last", keys.ends),
-    ] {
+    ];
+    fit(width, hints)
+}
+
+fn fit(width: u16, hints: &[&str]) -> String {
+    let mut line = String::new();
+    for &hint in hints {
         if hint.is_empty() {
             continue;
         }

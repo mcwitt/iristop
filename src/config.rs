@@ -29,6 +29,7 @@ pub enum OverviewMode {
 pub struct Settings {
     pub cluster: Option<String>,
     pub clipboard: Clipboard,
+    pub search_history: bool,
     hub_host: Option<String>,
     hub_cluster: String,
     pub update_ms: u64,
@@ -51,6 +52,7 @@ impl Default for Settings {
         Self {
             cluster: None,
             clipboard: Clipboard::default(),
+            search_history: true,
             hub_host: None,
             hub_cluster: "hub".into(),
             update_ms: 15000,

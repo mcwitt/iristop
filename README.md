@@ -110,7 +110,7 @@ The cluster and column pickers share a built-in fuzzy search. Type immediately t
 | a | Toggle per-cluster and fleet totals in the all-cluster overview. |
 | ↑ ↓, PgUp PgDn, Home End | Move the selection. A refresh keeps the same job selected when possible. |
 | ← → and r | Cycle the enabled sort columns and reverse the order. Missing values sort last. |
-| f or / | Edit the live filter. Enter or ↓ applies. Ctrl-G cancels. Esc or Delete in the list clears the current filter, including a startup filter. Navigation letters are literal while typing. |
+| f or / | Edit the live filter. Enter applies. ↑/↓ recalls searches. Ctrl-G cancels. Esc or Delete in the list clears the current filter, including a startup filter. Navigation letters are literal while typing. |
 | o or F2 | Choose columns. Move with ↑ ↓, resize with ← →, toggle with Space, sort by a column with Enter, close with Esc. |
 | y | Copy the selected job’s full Iris ID in overview or focus, including the user and any child job path. |
 | Enter | Inspect one job. Move between fields with ↑ ↓ or PgUp PgDn. Esc closes the popup. |
@@ -142,6 +142,10 @@ The table keeps the sort field and prioritizes resource readings in narrow termi
 Press **/** or **f** to edit the current query in place. Use ←/→ to move, Ctrl-←/→ or Alt-B/F to jump words, Home/End or Ctrl-A/E for the ends, Backspace/Delete to remove characters, Ctrl-W to delete the previous word, Ctrl-K to cut to the end and Ctrl-U to clear. Ctrl-G cancels in either key mode. With Vim keys disabled, Esc also cancels.
 
 With Vim keys enabled, the prompt starts in Insert mode (`[I]`). Esc switches to Normal mode (`[N]`), where **h/l**, **b/w** and **0/$** move, **x** deletes a character and **D** deletes to the end. Use **i/a** to insert before/after, **I/A** for the ends, or **s/C** to change one character or the remainder. Esc in Normal mode cancels. This is a small subset of Vim editing.
+
+Use **↑/↓** or **Ctrl-P/N** for older/newer queries. In Normal mode **k/j** do the same. Moving down past the newest query restores your draft and cursor. If the editor already contains the newest query, ↑ skips it. Recall previews matches immediately. Only Enter saves a valid, nonblank query.
+
+Recent searches can contain private names. iristop stores the last 100 distinct queries, newest first, in `$XDG_STATE_HOME/iristop/search_history` (default `~/.local/state/iristop/search_history`). Demo mode uses `demo_search_history` in the same directory. Unix files use mode `0600` and must be regular files. The editor refuses symlinks. A failed save leaves the query in memory and retries on the next accepted query. Queries over 4096 bytes or containing control characters are skipped. Set `search_history = false` to keep history in memory only. Snapshots and configuration printing never access search history.
 
 Filter terms are case-insensitive and separated by spaces. All must match. A plain term searches every field, including hidden columns. Use `user:ada` for a substring, `cluster=demo-amber` for an exact match, `band!=batch` to exclude batch jobs while keeping jobs with unknown bands, or `sm:?` for a missing reading. Numbers accept `=`, `!=`, `<`, `<=`, `>`, `>=`. Compare unrounded values with expressions such as `elapsed>2h cpu<20% gpus>=4`. Elapsed units are seconds by default, or s, m, h and d.
 
@@ -181,7 +185,7 @@ Focus labels these grids **shared nodes** and stars both the summary and each GP
 - At startup and at most once per minute, iristop reads `ControllerService.ListPeers` and `ListBackends` for the hub. It keeps all scopes available even when started with `--cluster`. It sums free and total amounts on reachable GPU backends with availability version 2 or 3 observed within 120 seconds. Missing or inconsistent reports show `—`. The footer marks totals partial when a controller list call fails or a displayed cluster lacks capacity data. SM and HBM reuse the faster metrics queries.
 - On that same schedule, [the queue query](src/sql/queue.sql) uses each cluster’s latest heartbeat from the past three minutes. It reconstructs pending tasks, retries and wait ages as of that heartbeat using up to 37 days of history. It withholds current waits if the task counts still disagree with the cluster rollups. Only reporting clusters contribute. Recent starts use `started_at` in the job history. For the all-cluster handoff count, one `ListJobs` page of pending jobs is checked for `PEER_STATUS_PENDING_SCHEDULING`. If the page is incomplete (over 500 jobs), the count stays unknown. Summary age measures time since the last fetch. Each sparkline point represents one summary refresh.
 - The Iris job keys include cluster and submission times. Task samples must match the attempt number and fall after its start. The hub clock determines sample freshness. Each query is capped at 50,000 rows and 64 MiB across the fleet. A failed or oversized summary read leaves its fields unavailable. If an inventory or metrics query fails or exceeds a cap, even with a cluster filter, the UI marks the previous frame stale and retries with exponential backoff.
-- The CLI does no writing on the hub. It keeps credentials, history and filter state in memory. Live output can contain job and user names. The output of `--print-config` includes any configured hub and cluster names. Use demo mode for public captures.
+- The CLI does no writing on the hub. Credentials and telemetry history stay in memory. Accepted search queries are stored locally by default. Live output can contain job and user names. The output of `--print-config` includes any configured hub and cluster names. Use demo mode for public captures.
 
 ## Themes and Nix
 

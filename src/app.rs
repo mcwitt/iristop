@@ -82,9 +82,10 @@ pub struct App {
     pub sort: Column,
     pub descending: bool,
     pub filter: Filter,
+    pub search_history: crate::history::History,
     pub selected: usize,
     pub mode: Mode,
-    pub copy_status: Option<&'static str>,
+    pub notice: Option<&'static str>,
     pub vim_keys: bool,
     pub panels: HashSet<Panel>,
     pub recent: bool,
@@ -118,9 +119,10 @@ impl App {
             sort,
             descending: true,
             filter,
+            search_history: Default::default(),
             selected: 0,
             mode: Mode::List,
-            copy_status: None,
+            notice: None,
             vim_keys: true,
             panels: Panel::ALL.into_iter().collect(),
             recent: false,
@@ -322,7 +324,7 @@ impl App {
             })
         });
         if selected.is_none() {
-            self.copy_status = None;
+            self.notice = None;
             if self.focus {
                 self.graph_pages.index = 0;
             }
@@ -382,7 +384,7 @@ impl App {
         } else {
             self.navigation().translate(event.code)
         };
-        self.copy_status = None;
+        self.notice = None;
         let sort = self.sort;
         match &mut self.mode {
             Mode::Filter {
@@ -391,7 +393,7 @@ impl App {
                 error,
                 selection,
             } => {
-                match input.edit(event, self.vim_keys) {
+                match input.edit(event, self.vim_keys, &self.search_history) {
                     Edit::Cancel => {
                         self.filter = previous.parse().expect("previous filter was valid");
                         let restore = selection.take();
@@ -401,6 +403,13 @@ impl App {
                     }
                     Edit::Apply => {
                         if error.is_none() {
+                            if let Err(e) = self.search_history.record(input.line.value()) {
+                                self.notice = Some(match e.kind() {
+                                    std::io::ErrorKind::InvalidData => "Invalid history file",
+                                    std::io::ErrorKind::WouldBlock => "History busy · save pending",
+                                    _ => "History save pending",
+                                });
+                            }
                             self.mode = Mode::List;
                         }
                         return Action::Continue;
