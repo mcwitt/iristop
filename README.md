@@ -110,7 +110,7 @@ The cluster and column pickers share a built-in fuzzy search. Type immediately t
 | a | Toggle per-cluster and fleet totals in the all-cluster overview. |
 | ↑ ↓, PgUp PgDn, Home End | Move the selection. A refresh keeps the same job selected when possible. |
 | ← → and r | Cycle the enabled sort columns and reverse the order. Missing values sort last. |
-| f or / | Edit the live filter. Enter or ↓ accepts, Esc restores the previous filter and selected job if it is still present. Delete clears the text. Esc or Delete in the list clears the current filter, including a startup filter. Navigation letters are literal while typing. |
+| f or / | Edit the live filter. Enter or ↓ applies. Ctrl-G cancels. Esc or Delete in the list clears the current filter, including a startup filter. Navigation letters are literal while typing. |
 | o or F2 | Choose columns. Move with ↑ ↓, resize with ← →, toggle with Space, sort by a column with Enter, close with Esc. |
 | y | Copy the selected job’s full Iris ID in overview or focus, including the user and any child job path. |
 | Enter | Inspect one job. Move between fields with ↑ ↓ or PgUp PgDn. Esc closes the popup. |
@@ -139,6 +139,10 @@ The table keeps the sort field and prioritizes resource readings in narrow termi
 
 ## Job filters
 
+Press **/** or **f** to edit the current query in place. Use ←/→ to move, Ctrl-←/→ or Alt-B/F to jump words, Home/End or Ctrl-A/E for the ends, Backspace/Delete to remove characters, Ctrl-W to delete the previous word, Ctrl-K to cut to the end and Ctrl-U to clear. Ctrl-G cancels in either key mode. With Vim keys disabled, Esc also cancels.
+
+With Vim keys enabled, the prompt starts in Insert mode (`[I]`). Esc switches to Normal mode (`[N]`), where **h/l**, **b/w** and **0/$** move, **x** deletes a character and **D** deletes to the end. Use **i/a** to insert before/after, **I/A** for the ends, or **s/C** to change one character or the remainder. Esc in Normal mode cancels. This is a small subset of Vim editing.
+
 Filter terms are case-insensitive and separated by spaces. All must match. A plain term searches every field, including hidden columns. Use `user:ada` for a substring, `cluster=demo-amber` for an exact match, `band!=batch` to exclude batch jobs while keeping jobs with unknown bands, or `sm:?` for a missing reading. Numbers accept `=`, `!=`, `<`, `<=`, `>`, `>=`. Compare unrounded values with expressions such as `elapsed>2h cpu<20% gpus>=4`. Elapsed units are seconds by default, or s, m, h and d.
 
 Prefix a term with `!` for a regular expression, following [btop’s convention](https://github.com/aristocratos/btop/blob/v1.4.8/src/btop_shared.cpp#L165-L180). Press `/` or `f` and try these filters in the demo.
@@ -147,7 +151,7 @@ Prefix a term with `!` for a regular expression, following [btop’s convention]
 - `user:!ada|kai` searches only usernames for either substring.
 - `user:!^(ada-lovelace|kai_w)$ gpus>=4` selects either exact username and requires at least four GPUs.
 
-Patterns use [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax) and match the full, untruncated field text. Use `\s` for whitespace inside a pattern and `(?-i)` to enable case sensitivity. An invalid pattern shows an error and keeps the last valid results while you edit. Esc restores the original filter. The same syntax works with `proc_filter` and `--filter`. Quote shell arguments with single quotes, as in `iristop --demo --filter 'user:!^(ada-lovelace|kai_w)$'`.
+Patterns use [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax) and match the full, untruncated field text. Use `\s` for whitespace inside a pattern and `(?-i)` to enable case sensitivity. An invalid pattern shows an error and keeps the last valid results while you edit. Cancel restores the original filter and selection if the job is still present. The same syntax works with `proc_filter` and `--filter`. Quote shell arguments with single quotes, as in `iristop --demo --filter 'user:!^(ada-lovelace|kai_w)$'`.
 
 ## What the numbers mean
 

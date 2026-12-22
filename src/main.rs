@@ -9,6 +9,7 @@ mod overview;
 mod panel;
 mod picker;
 mod resources;
+mod search;
 mod theme;
 mod trace;
 mod ui;
@@ -274,7 +275,10 @@ mod tests {
             press(&mut arrows, key);
             assert_eq!(app.selected, arrows.selected);
             assert_eq!(app.sort, arrows.sort);
-            assert_eq!(app.mode, arrows.mode);
+            assert_eq!(
+                std::mem::discriminant(&app.mode),
+                std::mem::discriminant(&arrows.mode)
+            );
         }
         press(&mut app, Esc);
         press(&mut app, Char('/'));
@@ -283,14 +287,78 @@ mod tests {
         }
         assert_eq!(app.filter.text(), "hjklgGH/v");
         press(&mut app, Esc);
+        press(&mut app, Esc);
         assert!(app.filter.text().is_empty());
         press(&mut app, Char('/'));
         for c in "user:kai".chars() {
             press(&mut app, Char(c));
         }
         press(&mut app, Down);
-        assert_eq!(app.mode, app::Mode::List);
+        assert!(matches!(app.mode, app::Mode::List));
         assert_eq!(app.rows.len(), 2);
+    }
+
+    #[test]
+    fn editing_a_query_moves_by_character_and_word_and_scrolls() {
+        let mut app = app();
+        app.vim_keys = false;
+        for c in "/user:kxi".chars() {
+            press(&mut app, Char(c));
+        }
+        for key in [Left, Left, Delete, Char('a')] {
+            press(&mut app, key);
+        }
+        assert_eq!(app.filter.text(), "user:kai");
+        assert_eq!(app.rows.len(), 2);
+        app.input(KeyEvent::new(Left, KeyModifiers::CONTROL));
+        app.input(KeyEvent::new(Char('k'), KeyModifiers::CONTROL));
+        assert_eq!(app.filter.text(), "user:");
+        app.input(KeyEvent::new(Char('u'), KeyModifiers::CONTROL));
+        for c in "界".repeat(20).chars().chain("ab".chars()) {
+            press(&mut app, Char(c));
+        }
+        let mut term = Terminal::new(TestBackend::new(30, 12)).unwrap();
+        for (key, expected) in [(Left, 'b'), (Home, '界'), (End, ' ')] {
+            press(&mut app, key);
+            term.draw(|f| ui::draw(f, &mut app, &Theme::default()))
+                .unwrap();
+            let pos = term.get_cursor_position().unwrap();
+            assert_eq!(pos.y, 10);
+            assert_eq!(term.backend().buffer()[pos].symbol(), expected.to_string());
+        }
+        press(&mut app, Esc);
+        assert!(app.filter.text().is_empty());
+    }
+
+    #[test]
+    fn vim_filter_edits_are_local_and_navigation_does_not_reset_selection() {
+        let mut app = app();
+        press(&mut app, Down);
+        let selected = app.selected;
+        press(&mut app, Char('/'));
+        app.input(KeyEvent::new(Char('k'), KeyModifiers::CONTROL));
+        assert_eq!(app.selected, selected);
+        for key in [Esc, Char('D'), Char('h'), Char('l'), Char('a')] {
+            press(&mut app, key);
+        }
+        assert_eq!(app.selected, selected);
+        for c in "name:evalx".chars() {
+            press(&mut app, Char(c));
+        }
+        press(&mut app, Esc);
+        for c in "x0wCtrain".chars() {
+            press(&mut app, Char(c));
+        }
+        assert_eq!(app.filter.text(), "name:train");
+        press(&mut app, Esc);
+        for c in "$hxiX".chars() {
+            press(&mut app, Char(c));
+        }
+        assert_eq!(app.filter.text(), "name:traXn");
+        app.input(KeyEvent::new(Char('g'), KeyModifiers::CONTROL));
+        assert!(matches!(app.mode, app::Mode::List));
+        assert!(app.filter.text().is_empty());
+        assert_eq!(app.selected, selected);
     }
 
     #[test]
@@ -332,6 +400,7 @@ mod tests {
         );
         press(&mut app, Char('['));
         press(&mut app, Esc);
+        press(&mut app, Esc);
         assert_eq!(app.current().unwrap().key(), original);
         assert_eq!(app.rows.len(), 4);
         press(&mut app, Delete);
@@ -366,7 +435,7 @@ mod tests {
         press(&mut app, Down);
         assert_eq!(app.selected, 1);
         press(&mut app, Char('h'));
-        assert_eq!(app.mode, app::Mode::Help(0));
+        assert!(matches!(app.mode, app::Mode::Help(0)));
     }
     #[test]
     fn hidden_panels_and_focus_have_a_way_back() {
@@ -506,6 +575,7 @@ mod tests {
         assert!(app.rows.is_empty());
         demo_tick(&mut app, &data::demo().unwrap(), 1);
         press(&mut app, Esc);
+        press(&mut app, Esc);
         assert_eq!(app.current().unwrap().key(), selected);
     }
 
@@ -564,6 +634,7 @@ mod tests {
             press(&mut app, Char(c))
         }
         assert_eq!(app.rows.len(), 2);
+        press(&mut app, Esc);
         press(&mut app, Esc);
         assert_eq!(app.rows.len(), 7);
         press(&mut app, Char('o'));
@@ -817,7 +888,7 @@ mod tests {
                 assert!(hints.contains(if focus { "F overview" } else { "F focus" }));
                 assert_eq!(hints.contains("[ ] pages"), app.graph_pages.count > 1);
                 press(&mut app, Char(if vim { 'H' } else { 'h' }));
-                assert_eq!(app.mode, app::Mode::Help(0));
+                assert!(matches!(app.mode, app::Mode::Help(0)));
                 press(&mut app, Esc);
             }
         }
@@ -867,7 +938,7 @@ mod tests {
                 app.focus = focus;
                 assert_eq!(app.input(y), Action::Copy(id.into()));
                 assert_eq!(app.current().unwrap().id, id);
-                assert_eq!(app.mode, app::Mode::List);
+                assert!(matches!(app.mode, app::Mode::List));
                 app.copy_status = Some("Sent to terminal");
                 let view = snapshot(&mut app, &Theme::default(), 30, 12).unwrap();
                 assert!(view.contains("Sent to terminal"));

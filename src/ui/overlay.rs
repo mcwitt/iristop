@@ -224,7 +224,14 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
                 [
                     " + / -       Longer / shorter update interval",
                     " r           Reverse order     e Tree     Space Fold",
-                    " f or /      Filter            Del Clear     Esc Cancel / clear list filter",
+                    " f or /      Edit filter       Enter apply     Ctrl-G cancel",
+                    "             Arrows move   Ctrl-arrows word   Home/End   Del   Ctrl-U clear",
+                    if app.vim_keys {
+                        "             Esc normal   h/l b/w 0/$ x D   i/a I/A insert   Esc cancel"
+                    } else {
+                        "             Esc cancels and restores the original filter and selection"
+                    },
+                    " Esc or Del  Clear the filter from the jobs list",
                     "             user:ada gpus>=4 cpu<80 elapsed>5m",
                     "             sm:? finds jobs without a reading",
                     "             !regex searches all fields   user:!^(ada|kai)$ matches either",
@@ -320,11 +327,18 @@ pub(super) fn key_hints(app: &App, width: u16) -> String {
             format!(" Enter apply   Esc cancel   {movement} move   Ctrl-U clear   Tab switch mode ")
         };
     }
-    if let Mode::Filter { error, .. } = &app.mode {
+    if let Mode::Filter { input, error, .. } = &app.mode {
         if let Some(message) = error {
-            return format!(" Invalid regex · {message}   Esc cancel ");
+            return format!(" Invalid regex · {message}   Ctrl-G cancel ");
         }
-        return " Enter or ↓ apply   Esc cancel   Del clear ".into();
+        return if input.normal {
+            " Enter apply   Esc cancel   h/l move   b/w word   x delete   i/a insert "
+        } else if app.vim_keys {
+            " Enter apply   Esc normal   Ctrl-G cancel   ←/→ move   Ctrl-U clear "
+        } else {
+            " Enter apply   Esc cancel   ←/→ move   Ctrl-U clear "
+        }
+        .into();
     }
     let toggle = if app.focus { "F overview" } else { "F focus" };
     let mut line = String::new();

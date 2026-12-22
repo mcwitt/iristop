@@ -5,16 +5,17 @@ use crate::{
     overview::Grouping,
     panel::Panel,
     picker::{Item, Picker},
+    search::{Edit, Editor},
 };
 use crossterm::event::{KeyCode as K, KeyEvent, KeyModifiers};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-#[derive(PartialEq, Debug)]
+#[derive(Debug)]
 pub enum Mode {
     List,
     Filter {
         previous: String,
-        input: String,
+        input: Editor,
         error: Option<String>,
         selection: Option<Key>,
     },
@@ -361,7 +362,10 @@ impl App {
         if event.modifiers.contains(KeyModifiers::CONTROL) && event.code == Char('c') {
             return Action::Quit;
         }
-        let code = if event.modifiers.contains(KeyModifiers::ALT) {
+        let code = if matches!(self.mode, Mode::Filter { .. }) {
+            // The line editor handles the original key including modifiers.
+            event.code
+        } else if event.modifiers.contains(KeyModifiers::ALT) {
             return Action::Continue;
         } else if event.modifiers.contains(KeyModifiers::CONTROL) {
             if !matches!(self.mode, Mode::Picker(_)) {
@@ -387,28 +391,24 @@ impl App {
                 error,
                 selection,
             } => {
-                match code {
-                    Esc => {
+                match input.edit(event, self.vim_keys) {
+                    Edit::Cancel => {
                         self.filter = previous.parse().expect("previous filter was valid");
                         let restore = selection.take();
                         self.mode = Mode::List;
                         self.refresh(restore);
                         return Action::Continue;
                     }
-                    Enter | Down => {
+                    Edit::Apply => {
                         if error.is_none() {
                             self.mode = Mode::List;
                         }
                         return Action::Continue;
                     }
-                    Backspace => {
-                        input.pop();
-                    }
-                    Char(c) => input.push(c),
-                    Delete => input.clear(),
-                    _ => return Action::Continue,
+                    Edit::Unchanged => return Action::Continue,
+                    Edit::Changed => {}
                 }
-                match input.parse::<Filter>() {
+                match input.line.value().parse::<Filter>() {
                     Ok(filter) => {
                         *error = None;
                         self.filter = filter;
@@ -519,7 +519,7 @@ impl App {
                 Char('f' | '/') => {
                     self.mode = Mode::Filter {
                         previous: self.filter.text().into(),
-                        input: self.filter.text().into(),
+                        input: Editor::new(self.filter.text()),
                         error: None,
                         selection: self.current().map(Job::key),
                     }

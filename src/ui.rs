@@ -344,8 +344,30 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
     } else if app.panels.is_empty() {
         f.render_widget(Paragraph::new(" Press 1–8 to show a panel"), body);
     }
-    let info = if let Mode::Filter { input, .. } = &app.mode {
-        format!(" / {input}▎")
+    if let Mode::Filter { input, .. } = &app.mode {
+        let prompt = if input.normal {
+            " / [N] "
+        } else if app.vim_keys {
+            " / [I] "
+        } else {
+            " / "
+        };
+        let [prefix, field] =
+            Layout::horizontal([Constraint::Length(prompt.len() as u16), Constraint::Min(0)])
+                .areas(filter);
+        f.render_widget(Line::from(prompt).fg(t.color("hi_fg")), prefix);
+        // Leave room for the cursor on a double-width character.
+        let scroll = input
+            .line
+            .visual_scroll(field.width.saturating_sub(2) as usize);
+        let x = input.line.visual_cursor().saturating_sub(scroll);
+        f.render_widget(
+            Paragraph::new(input.line.value())
+                .fg(t.color("hi_fg"))
+                .scroll((0, scroll as u16)),
+            field,
+        );
+        f.set_cursor_position((field.x + x as u16, field.y));
     } else {
         let hint =
             if app.focus && count == 0 && !app.shows(Panel::Memory) && !app.shows(Panel::Network) {
@@ -353,7 +375,7 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
             } else {
                 ""
             };
-        format!(
+        let info = format!(
             " {hint}{}  {}",
             if app.filter.text().is_empty() {
                 "".into()
@@ -363,9 +385,9 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
             app.current()
                 .map(|j| format!("{}  ·  {}  ·  {}", j.id, j.cluster, j.state))
                 .unwrap_or_default()
-        )
-    };
-    f.render_widget(Line::from(info).fg(t.color("hi_fg")), filter);
+        );
+        f.render_widget(Line::from(info).fg(t.color("hi_fg")), filter);
+    }
     let help = if starred {
         let legend = "  * = shared ";
         let [hints, right] =
