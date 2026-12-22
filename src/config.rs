@@ -152,17 +152,7 @@ impl Settings {
         }
         let mut seen = HashSet::new();
         self.columns.retain(|c| seen.insert(*c));
-        if self
-            .proc_sorting
-            .is_none_or(|col| !self.columns.contains(&col))
-        {
-            self.proc_sorting = self
-                .columns
-                .iter()
-                .copied()
-                .find(|&c| c == Column::Gpus)
-                .or_else(|| self.columns.first().copied());
-        }
+        self.proc_sorting = Column::sort_key(&self.columns, self.proc_sorting);
         self.widths.extend(args.width.iter().copied());
         Ok(())
     }
@@ -180,15 +170,14 @@ impl Settings {
             (10000..=3600000).contains(&self.update_ms),
             "update_ms must be between 10000 and 3600000"
         );
-        ensure!(
-            !self.columns.is_empty(),
-            "columns must contain at least one key"
-        );
+        let sort = Column::sort_key(&self.columns, self.proc_sorting)
+            .context("columns must contain at least one key")?;
         if self.hub_host.is_some() {
             self.hub()?;
         }
         let mut app = App::new(
             self.columns.clone(),
+            sort,
             self.proc_filter
                 .parse()
                 .context("invalid regex in job filter")?,
@@ -200,13 +189,8 @@ impl Settings {
         app.focus = self.focus;
         app.aggregate = self.overview_mode == OverviewMode::Fleet;
         app.job_graphs = self.overview_mode == OverviewMode::Jobs;
-        app.sort = self.proc_sorting.unwrap_or(app.sort);
         for (&col, &width) in &self.widths {
-            ensure!(
-                col.width_range().contains(&width),
-                "invalid width {width} for {}",
-                col.key()
-            );
+            col.validate_width(width)?;
             app.widths.insert(col, width);
         }
         app.scope = self.cluster.clone();

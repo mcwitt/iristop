@@ -13,7 +13,7 @@ mod theme;
 mod trace;
 mod ui;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use app::{Action, App};
 use clap::Parser;
 use crossterm::event::{self, Event, KeyEventKind};
@@ -56,7 +56,7 @@ struct Args {
     #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
     vim_keys: Option<bool>,
     /// Comma-separated column keys, in display order.
-    #[arg(long, value_delimiter = ',', value_parser = parse_column)]
+    #[arg(long, value_delimiter = ',')]
     columns: Vec<columns::Column>,
     /// Override a column width in cells, e.g. --width user=24. Repeatable.
     #[arg(long, value_name="COLUMN=CELLS", value_parser=parse_width)]
@@ -66,26 +66,11 @@ struct Args {
     theme: Option<PathBuf>,
 }
 
-fn parse_column(key: &str) -> Result<columns::Column> {
-    columns::ALL
-        .iter()
-        .copied()
-        .find(|c| c.key() == key)
-        .with_context(|| format!("unknown column {key}"))
-}
-
 fn parse_width(arg: &str) -> Result<(columns::Column, u16)> {
     let (key, value) = arg.split_once('=').context("expected COLUMN=CELLS")?;
-    let col = parse_column(key)?;
+    let col = key.parse::<columns::Column>().map_err(anyhow::Error::msg)?;
     let width = value.parse::<u16>().context("expected an integer width")?;
-    let range = col.width_range();
-    if !range.contains(&width) {
-        bail!(
-            "{key} width must be {} to {} cells",
-            range.start(),
-            range.end()
-        )
-    }
+    col.validate_width(width)?;
     Ok((col, width))
 }
 
@@ -212,7 +197,7 @@ mod tests {
     use config::btop_vim_keys;
     use crossterm::event::{KeyCode::*, KeyEvent, KeyModifiers};
     fn app() -> App {
-        let mut app = App::new(columns::DEFAULT.to_vec(), Default::default());
+        let mut app = config::Settings::default().app().unwrap();
         demo_tick(&mut app, &data::demo().unwrap(), 0);
         app
     }
@@ -587,6 +572,9 @@ mod tests {
         press(&mut app, Enter);
         assert_eq!(app.sort, Column::Name);
         assert!(app.columns.contains(&Column::Name));
+        press(&mut app, Char('o'));
+        press(&mut app, Char(' '));
+        assert_eq!(app.sort, Column::Gpus);
     }
     #[test]
     fn user_width_in_demo_picker_and_cli() {
@@ -1251,7 +1239,7 @@ mod tests {
 
     #[test]
     fn picker_keeps_idle_cluster_selection_stable_across_refreshes() {
-        let mut app = App::new(columns::DEFAULT.to_vec(), Default::default());
+        let mut app = config::Settings::default().app().unwrap();
         let demo = data::demo().unwrap();
         app.scope = Some("demo-blue".into());
         app.vim_keys = false;
@@ -1277,7 +1265,7 @@ mod tests {
 
     #[test]
     fn cluster_scope_and_summary_history_survive_resize() {
-        let mut app = App::new(columns::DEFAULT.to_vec(), Default::default());
+        let mut app = config::Settings::default().app().unwrap();
         let theme = Theme::default();
         app.scope = Some("demo-blue".into());
         let mut views = overview::demo(0);

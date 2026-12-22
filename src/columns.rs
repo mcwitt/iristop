@@ -54,7 +54,37 @@ enum Value<'a> {
     Number(f64),
 }
 
+impl std::str::FromStr for Column {
+    type Err = String;
+
+    fn from_str(key: &str) -> Result<Self, String> {
+        ALL.iter()
+            .copied()
+            .find(|col| col.key().eq_ignore_ascii_case(key))
+            .ok_or_else(|| format!("unknown column {key}"))
+    }
+}
+
 impl Column {
+    pub fn sort_key(enabled: &[Self], preferred: Option<Self>) -> Option<Self> {
+        preferred
+            .filter(|c| enabled.contains(c))
+            .or_else(|| enabled.contains(&Gpus).then_some(Gpus))
+            .or_else(|| enabled.first().copied())
+    }
+
+    pub fn validate_width(self, width: u16) -> anyhow::Result<()> {
+        let range = self.width_range();
+        anyhow::ensure!(
+            range.contains(&width),
+            "{} width must be {} to {} cells",
+            self.key(),
+            range.start(),
+            range.end()
+        );
+        Ok(())
+    }
+
     // Stable filter key, header, default width in terminal cells.
     fn metadata(self) -> (&'static str, &'static str, u16) {
         match self {

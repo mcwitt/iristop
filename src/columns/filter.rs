@@ -74,7 +74,7 @@ impl Term {
             return Ok(Self::Search(None, Pattern::parse(term)?));
         };
         let (key, expr) = term.split_at(pos);
-        let Some(&col) = ALL.iter().find(|col| col.key().eq_ignore_ascii_case(key)) else {
+        let Ok(col) = key.parse::<Column>() else {
             return Ok(Self::Never);
         };
         if let Some(rhs) = expr.strip_prefix(':') {

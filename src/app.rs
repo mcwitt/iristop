@@ -108,12 +108,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(columns: Vec<Column>, filter: Filter) -> Self {
-        let sort = if columns.contains(&Column::Gpus) {
-            Column::Gpus
-        } else {
-            columns[0]
-        };
+    pub fn new(columns: Vec<Column>, sort: Column, filter: Filter) -> Self {
         Self {
             jobs: vec![],
             rows: vec![],
@@ -473,7 +468,7 @@ impl App {
                             } else if self.columns.len() > 1 {
                                 self.columns.retain(|&c| c != col);
                                 if col == self.sort {
-                                    self.sort = self.columns[0];
+                                    self.sort = Column::sort_key(&self.columns, None).unwrap();
                                 }
                             }
                         } else {

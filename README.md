@@ -93,7 +93,7 @@ user = 20
 - Omit `cluster` or use an empty string for all clusters. `update_ms` accepts 10,000 to 3,600,000 milliseconds. The CLI flag `--refresh` uses seconds.
 - Set `overview_mode` to `"clusters"` (default), `"fleet"` for fleet totals, or `"jobs"` for per-job CPU, SM and HBM histories. In jobs mode, **a** switches between this layout and fleet totals. All modes use the same selected-job grids in focus.
 - `shown_boxes` is a space-separated list of panels. Use `cpu` for CPU history, `gpu0` or `sm` for SM history, `gpu1` or `hbm` for HBM history, `mem` for memory and disk, `net` for network, `capacity` and `queue` for the summaries, and `proc` or `jobs` for the table. `focus` limits the heatmaps to the selected job and scopes physical readings to its hosts. Each number toggles one panel. Focus changes the contents of visible panels and preserves your selection of panels.
-- `proc_sorting` takes an enabled column key. The fallback is `gpus` when enabled, otherwise the first column. `proc_reversed = true` changes descending order to ascending.
+- `proc_sorting` takes an enabled column key. At startup and when you hide the sort column, sorting falls back to `gpus` if enabled or the first enabled column. `proc_reversed = true` changes descending order to ascending.
 - `color_theme = "stylix"` searches for `stylix.theme` in the user's `iristop/themes` and `btop/themes` directories, then `/etc/iristop/themes`. A full file path also works. Use `"Default"` for the built-in palette or omit the setting to use the installed theme. Set `theme_background = false` for the terminal background.
 
 ## Keyboard
