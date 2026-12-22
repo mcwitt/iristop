@@ -258,21 +258,26 @@ impl Monitor {
         let resources = resources::assemble(&jobs, hosts, &hardware);
         let summaries = self.summaries.as_ref().unwrap();
         let mut views = summaries.views.clone();
-        let mut capacity = summaries.peers.capacity(None, now);
-        data::add_telemetry(&mut capacity, &hardware, None, now);
+        let mut capacity = summaries.peers.capacity(now);
+        data::add_telemetry(&mut capacity, &hardware, now);
         overview::add_capacity(&mut views, capacity);
         for name in resources.clusters.keys() {
             views.entry(Some(name.clone())).or_default();
         }
+        let mut allocated = std::collections::HashMap::new();
+        for job in &jobs {
+            *allocated.entry(job.cluster.as_str()).or_insert(0u64) += job.gpus.unwrap_or_default();
+        }
+        let fleet = allocated.values().sum();
         for (scope, view) in &mut views {
             view.fetched = Some(summaries.at);
-            let devices: u64 = jobs
-                .iter()
-                .filter(|j| scope.as_ref().is_none_or(|s| s == &j.cluster))
-                .filter_map(|j| j.gpus)
-                .sum();
-            let busy = data::fleet_sm(&hardware, scope.as_deref(), now)
-                .map(|(n, pct)| format!("SM {pct:.0}% across {n} reporting GPUs"))
+            let devices = scope.as_deref().map_or(fleet, |name| {
+                allocated.get(name).copied().unwrap_or_default()
+            });
+            let coverage = view.fleet_capacity();
+            let busy = coverage
+                .sm
+                .map(|pct| format!("SM {pct:.0}% across {} reporting GPUs", coverage.sm_devices))
                 .unwrap_or_else(|| "SM unavailable".into());
             view.activity = format!(
                 "{busy}  ·  {devices} allocated  ·  inventory age at poll {}s",

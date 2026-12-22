@@ -201,47 +201,31 @@ fn percent(value: f64, total: Option<f64>) -> Option<f64> {
     total.filter(|t| *t > 0.).map(|t| 100. * value / t)
 }
 
-/// Hardware coverage is independent of the set of jobs and includes idle GPUs.
-pub fn fleet_sm(nodes: &[Node], cluster: Option<&str>, now: i64) -> Option<(u64, f64)> {
-    let mut count = 0;
-    let mut busy = 0.;
-    for node in nodes {
-        if cluster.is_none_or(|s| s == node.cluster)
-            && now - node.sampled <= 120_000
-            && let Some(sm) = node.sm
-        {
-            count += node.devices;
-            busy += sm * node.devices as f64;
+/// Each reporting node contributes once, even without a capacity heartbeat.
+/// SM and HBM have independent coverage, weighted by devices and bytes.
+pub fn add_telemetry(capacity: &mut Vec<crate::overview::Capacity>, nodes: &[Node], now: i64) {
+    #[derive(Default)]
+    struct Totals {
+        active: f64,
+        devices: u64,
+        used: f64,
+        bytes: f64,
+    }
+    let mut clusters = BTreeMap::new();
+    for n in nodes.iter().filter(|n| now - n.sampled <= 120_000) {
+        let t = clusters.entry(&n.cluster).or_insert_with(Totals::default);
+        if let Some(sm) = n.sm {
+            t.active += sm * n.devices as f64;
+            t.devices += n.devices;
         }
-    }
-    if count == 0 {
-        None
-    } else {
-        Some((count, busy / count as f64))
-    }
-}
-
-/// Use all reporting nodes, even for clusters with no capacity heartbeat.
-pub fn add_telemetry(
-    capacity: &mut Vec<crate::overview::Capacity>,
-    nodes: &[Node],
-    scope: Option<&str>,
-    now: i64,
-) {
-    let mut hbm = BTreeMap::new();
-    for n in nodes
-        .iter()
-        .filter(|n| scope.is_none_or(|s| s == n.cluster) && now - n.sampled <= 120_000)
-    {
-        let totals = hbm.entry(&n.cluster).or_insert((0., 0.));
         if let (Some(used), Some(total)) = (n.used, n.capacity)
             && total > 0.
         {
-            totals.0 += used;
-            totals.1 += total;
+            t.used += used;
+            t.bytes += total;
         }
     }
-    for (cluster, (used, total)) in hbm {
+    for (cluster, t) in clusters {
         let i = capacity
             .iter()
             .position(|c| &c.cluster == cluster)
@@ -252,11 +236,11 @@ pub fn add_telemetry(
                 });
                 capacity.len() - 1
             });
-        let sm = fleet_sm(nodes, Some(cluster), now);
-        capacity[i].sm = sm.map(|(_, sm)| sm);
-        capacity[i].sm_devices = sm.map_or(0, |(n, _)| n);
-        capacity[i].hbm = percent(used, Some(total));
-        capacity[i].hbm_capacity = total;
+        let c = &mut capacity[i];
+        c.sm = (t.devices > 0).then(|| t.active / t.devices as f64);
+        c.sm_devices = t.devices;
+        c.hbm = percent(t.used, Some(t.bytes));
+        c.hbm_capacity = t.bytes;
     }
     capacity.sort_by(|a, b| a.cluster.cmp(&b.cluster));
 }
@@ -547,16 +531,16 @@ mod tests {
     #[test]
     fn fleet_uses_device_weighting_and_limits_coverage() {
         let nodes: Vec<Node> = decode(include_bytes!("../fixtures/nodes.json")).unwrap();
-        let (count, sm) = fleet_sm(&nodes, Some("demo-amber"), DEMO_NOW).unwrap();
-        assert_eq!(count, 72);
-        assert!((sm - (60. * 96. + 12. * 48.) / 72.).abs() < 0.001);
         let mut capacity = vec![];
-        add_telemetry(&mut capacity, &nodes, Some("demo-amber"), DEMO_NOW);
-        assert_eq!(capacity.len(), 1);
-        assert_eq!(capacity[0].slots, None);
-        assert_eq!(capacity[0].sm, Some(sm));
-        assert!(capacity[0].hbm.is_some());
-        assert_eq!(fleet_sm(&nodes, None, DEMO_NOW + 125_000), None);
+        add_telemetry(&mut capacity, &nodes, DEMO_NOW);
+        let amber = capacity.iter().find(|c| c.cluster == "demo-amber").unwrap();
+        assert_eq!(amber.sm_devices, 72);
+        assert!((amber.sm.unwrap() - (60. * 96. + 12. * 48.) / 72.).abs() < 0.001);
+        assert_eq!(amber.slots, None);
+        assert!(amber.hbm.is_some());
+        let mut stale = vec![];
+        add_telemetry(&mut stale, &nodes, DEMO_NOW + 125_000);
+        assert!(stale.is_empty());
     }
 
     #[test]

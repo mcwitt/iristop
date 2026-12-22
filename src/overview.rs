@@ -166,17 +166,13 @@ impl Overview {
 // outstanding tasks and measure the age of the oldest one still waiting.
 fn queue_snapshot<'a>(
     rows: impl IntoIterator<Item = &'a Wait>,
-    cluster: Option<&str>,
     recent: bool,
 ) -> Option<Arc<Queue>> {
     let kind = if recent { "recent" } else { "pending" };
     let mut jobs = Vec::new();
     let mut expected = BTreeMap::new();
     let mut seen = BTreeMap::new();
-    for row in rows
-        .into_iter()
-        .filter(|r| cluster.is_none_or(|c| c == r.cluster))
-    {
+    for row in rows {
         if row.kind == "heartbeat" {
             expected.insert(&row.cluster, row.tasks);
         } else if row.kind == kind {
@@ -252,8 +248,8 @@ pub fn queue_views(rows: &[Wait]) -> Views {
     }
     fn queue<'a>(samples: impl Iterator<Item = &'a Wait> + Clone) -> Overview {
         Overview {
-            pending: queue_snapshot(samples.clone(), None, false),
-            recent: queue_snapshot(samples, None, true),
+            pending: queue_snapshot(samples.clone(), false),
+            recent: queue_snapshot(samples, true),
             ..Default::default()
         }
     }
@@ -393,14 +389,15 @@ mod tests {
     #[test]
     fn weight_each_job_once_for_waits_but_sum_its_outstanding_gpu_requests() {
         let rows = sample();
-        let current = queue_snapshot(&rows, None, false).unwrap();
+        let current = queue_snapshot(&rows, false).unwrap();
         let b = &current.bands[0];
         assert_eq!(b.band, "batch");
         assert_eq!(
             (b.jobs, b.gpus, b.median, b.oldest),
             (2, Some(10), Some(160000), Some(300000))
         );
-        let starts = queue_snapshot(&rows, Some("demo-amber"), true).unwrap();
+        let views = queue_views(&rows);
+        let starts = views[&Some("demo-amber".into())].recent.as_ref().unwrap();
         assert_eq!(starts.bands.len(), 1);
         assert_eq!(starts.bands[0].band, "interactive");
         assert_eq!(starts.bands[0].median, Some(5000));
@@ -410,13 +407,13 @@ mod tests {
     #[test]
     fn queue_groups_preserve_submissions_paths_and_unknown_waits() {
         let mut rows = sample();
-        let queue = queue_snapshot(&rows, None, false).unwrap();
+        let queue = queue_snapshot(&rows, false).unwrap();
         assert_eq!(queue.users.len(), 2);
         assert_eq!(queue.jobs[0].user, "kai");
         assert_eq!(queue.jobs[0].wait_ms, Some(300000));
         assert_eq!(queue.jobs[1].name, "train/eval");
         rows[1].job_id = rows[0].job_id.clone();
-        let queue = queue_snapshot(&rows, None, false).unwrap();
+        let queue = queue_snapshot(&rows, false).unwrap();
         assert_eq!(queue.users.len(), 1);
         let group = &queue.users[0];
         assert_eq!(group.user.as_deref(), Some("ada"));
@@ -426,7 +423,7 @@ mod tests {
         );
         rows[1].job_id = None;
         rows[1].wait_ms = Some(-1);
-        let queue = queue_snapshot(&rows, None, false).unwrap();
+        let queue = queue_snapshot(&rows, false).unwrap();
         assert_eq!(queue.jobs[1].name, "—");
         assert_eq!(queue.jobs[1].wait_ms, None);
         assert_eq!(queue.bands[0].median, None);
@@ -462,26 +459,18 @@ mod tests {
             gpus: None,
             wait_ms: None,
         });
-        assert!(
-            queue_snapshot(&rows, Some("idle"), false)
-                .unwrap()
-                .jobs
-                .is_empty()
-        );
-        assert!(queue_snapshot(&rows, Some("absent"), false).is_none());
+        let views = queue_views(&rows);
+        assert_eq!(views[&Some("idle".into())].pending_jobs(), Some(0));
+        assert!(!views.contains_key(&Some("absent".into())));
         let task = rows.iter_mut().find(|r| r.kind == "pending").unwrap();
         task.wait_ms = None;
         task.gpus = None;
-        let b = &queue_snapshot(&rows, None, false).unwrap().bands[0];
+        let b = &queue_snapshot(&rows, false).unwrap().bands[0];
         assert_eq!((b.median, b.oldest, b.gpus), (None, None, None));
         rows.retain(|r| r.tasks != 4);
-        assert!(queue_snapshot(&rows, None, false).is_none());
-        assert!(
-            queue_snapshot(&rows, Some("idle"), false)
-                .unwrap()
-                .jobs
-                .is_empty()
-        );
-        assert_eq!(queue_snapshot(&rows, None, true).unwrap().bands.len(), 1);
+        assert!(queue_snapshot(&rows, false).is_none());
+        let views = queue_views(&rows);
+        assert_eq!(views[&Some("idle".into())].pending_jobs(), Some(0));
+        assert_eq!(queue_snapshot(&rows, true).unwrap().bands.len(), 1);
     }
 }

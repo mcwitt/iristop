@@ -97,12 +97,9 @@ impl Peers {
         });
     }
 
-    pub fn capacity(&self, scope: Option<&str>, now: i64) -> Vec<Capacity> {
+    pub fn capacity(&self, now: i64) -> Vec<Capacity> {
         let mut result = Vec::new();
         for peer in &self.peers {
-            if scope.is_some_and(|c| c != peer.peer_id) {
-                continue;
-            }
             let mut gpu = peer
                 .backends
                 .iter()
@@ -188,11 +185,11 @@ mod tests {
             "hub",
             serde_json::from_value(json!({"backends":[full]})).unwrap(),
         );
-        let rows = peers.capacity(None, 123456);
+        let rows = peers.capacity(123456);
         assert_eq!(rows[0].slots, Some(Slots { free: 3, total: 18 }));
         assert_eq!(rows[1].slots, None);
         assert_eq!(rows[2].slots, Some(Slots { free: 0, total: 8 }));
-        assert_eq!(peers.capacity(Some("hub"), 250000)[0].slots, None);
+        assert_eq!(peers.capacity(250000)[2].slots, None);
         for (key, value) in [
             ("version", json!(4)),
             ("totalAmounts", json!({})),
@@ -206,7 +203,7 @@ mod tests {
                 "hub",
                 serde_json::from_value(json!({"backends":[full,broken]})).unwrap(),
             );
-            assert_eq!(peers.capacity(None, 123456)[0].slots, None);
+            assert_eq!(peers.capacity(123456)[0].slots, None);
         }
     }
 
