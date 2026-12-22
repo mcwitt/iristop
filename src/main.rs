@@ -189,10 +189,7 @@ fn main() -> Result<()> {
                     Action::Quit => break,
                     Action::Continue => {}
                     Action::Copy(value) => {
-                        let status = settings.clipboard.copy(&value);
-                        if let app::Mode::Detail(detail) = &mut app.mode {
-                            detail.copy_status = Some(status);
-                        }
+                        app.copy_status = Some(settings.clipboard.copy(&value));
                     }
                 }
                 if before != app.update_ms
@@ -776,6 +773,34 @@ mod tests {
             assert!(render(&mut app).contains(&format!("{wrong} width")));
             press(&mut app, Esc);
         }
+    }
+
+    #[test]
+    fn y_copies_the_selected_job_id_in_overview_and_focus() {
+        let mut app = app();
+        let y = KeyEvent::new(Char('y'), KeyModifiers::NONE);
+        press(&mut app, Down);
+        let id = "/ada-lovelace/pretrain/eval";
+        for vim in [false, true] {
+            app.vim_keys = vim;
+            for focus in [false, true] {
+                app.focus = focus;
+                assert_eq!(app.input(y), Action::Copy(id.into()));
+                assert_eq!(app.current().unwrap().id, id);
+                assert_eq!(app.mode, app::Mode::List);
+                app.copy_status = Some("Sent to terminal");
+                let view = snapshot(&mut app, &Theme::default(), 30, 12).unwrap();
+                assert!(view.contains("Sent to terminal"));
+            }
+        }
+        press(&mut app, Char('/'));
+        assert_eq!(app.copy_status, None);
+        for c in "user=xyz".chars() {
+            press(&mut app, Char(c));
+        }
+        press(&mut app, Enter);
+        assert!(app.current().is_none());
+        press(&mut app, Char('y'));
     }
 
     #[test]

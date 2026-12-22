@@ -27,7 +27,6 @@ pub enum Mode {
 pub struct Detail {
     pub index: usize,
     pub offset: usize,
-    pub copy_status: Option<&'static str>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -84,6 +83,7 @@ pub struct App {
     pub filter: Filter,
     pub selected: usize,
     pub mode: Mode,
+    pub copy_status: Option<&'static str>,
     pub vim_keys: bool,
     pub panels: HashSet<Panel>,
     pub recent: bool,
@@ -124,6 +124,7 @@ impl App {
             filter,
             selected: 0,
             mode: Mode::List,
+            copy_status: None,
             vim_keys: true,
             panels: Panel::ALL.into_iter().collect(),
             recent: false,
@@ -325,6 +326,7 @@ impl App {
             })
         });
         if selected.is_none() {
+            self.copy_status = None;
             if self.focus {
                 self.graph_pages.index = 0;
             }
@@ -354,6 +356,11 @@ impl App {
         Navigation::new(self.vim_keys)
     }
 
+    fn copy_field(&self, column: Column) -> Action {
+        self.current()
+            .map_or(Action::Continue, |job| Action::Copy(column.detail(job)))
+    }
+
     pub fn input(&mut self, event: KeyEvent) -> Action {
         use K::*;
         if event.modifiers.contains(KeyModifiers::CONTROL) && event.code == Char('c') {
@@ -376,6 +383,7 @@ impl App {
         } else {
             self.navigation().translate(event.code)
         };
+        self.copy_status = None;
         let sort = self.sort;
         match &mut self.mode {
             Mode::Filter {
@@ -484,27 +492,22 @@ impl App {
                     ),
                 }
             }
-            Mode::Detail(detail) => {
-                detail.copy_status = None;
-                match code {
-                    Esc | Enter | Char('q') => self.mode = Mode::List,
-                    Left => detail.offset = detail.offset.saturating_sub(1),
-                    Right => detail.offset = detail.offset.saturating_add(1),
-                    Char('y') => {
-                        let col = ALL[detail.index];
-                        if let Some(job) = self.current() {
-                            return Action::Copy(col.detail(job));
-                        }
-                    }
-                    _ => {
-                        let before = detail.index;
-                        navigate(code, &mut detail.index, ALL.len(), self.overlay_rows);
-                        if detail.index != before {
-                            detail.offset = 0;
-                        }
+            Mode::Detail(detail) => match code {
+                Esc | Enter | Char('q') => self.mode = Mode::List,
+                Left => detail.offset = detail.offset.saturating_sub(1),
+                Right => detail.offset = detail.offset.saturating_add(1),
+                Char('y') => {
+                    let col = ALL[detail.index];
+                    return self.copy_field(col);
+                }
+                _ => {
+                    let before = detail.index;
+                    navigate(code, &mut detail.index, ALL.len(), self.overlay_rows);
+                    if detail.index != before {
+                        detail.offset = 0;
                     }
                 }
-            }
+            },
             Mode::Help(offset) => match code {
                 Up | Down | Home | End | PageDown | PageUp => {
                     navigate(code, offset, usize::MAX, self.overlay_rows)
@@ -513,6 +516,7 @@ impl App {
             },
             Mode::List => match code {
                 Char('q') => return Action::Quit,
+                Char('y') => return self.copy_field(Column::Id),
                 Char('c') => self.open_clusters(),
                 Char('?') | F(1) => self.mode = Mode::Help(0),
                 Char('o') | F(2) => self.mode = Mode::Picker(Picker::columns()),

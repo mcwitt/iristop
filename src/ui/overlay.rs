@@ -202,7 +202,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
                     line
                 });
             }
-            let copy = detail.copy_status.unwrap_or("y copy");
+            let copy = app.copy_status.unwrap_or("y copy");
             (
                 format!(
                     " Details  ·  {copy}  ·  {movement} field  ·  {horizontal} scroll  ·  Esc close "
@@ -228,6 +228,7 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
                     "             sm:? finds jobs without a reading",
                     "             !regex searches all fields   user:!^(ada|kai)$ matches either",
                     " c           Choose cluster for all panels",
+                    " y           Copy the selected job's full ID",
                     " o or F2     Columns (Tab then v toggles Vim keys)",
                     " Tab         Switch between search and navigation in pickers",
                 ]
@@ -326,6 +327,7 @@ pub(super) fn key_hints(app: &App, width: u16) -> String {
     let toggle = if app.focus { "F overview" } else { "F focus" };
     let mut line = String::new();
     for hint in [
+        app.copy_status.unwrap_or(""),
         "c cluster",
         &format!("{movement} move"),
         toggle,
@@ -348,6 +350,11 @@ pub(super) fn key_hints(app: &App, width: u16) -> String {
         },
         "q quit",
         "/ filter",
+        if app.current().is_some() {
+            "y copy ID"
+        } else {
+            ""
+        },
         if app.summary_pages.count > 1 {
             ", . summaries"
         } else {
