@@ -4,7 +4,7 @@ mod overview;
 mod resources;
 use crate::{
     app::{App, Mode},
-    columns::{ALL, Column},
+    columns::{ALL, Column, percent},
     panel::Panel,
     theme::Theme,
 };
@@ -150,17 +150,8 @@ fn table(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) -> bool {
             let j = &app.jobs[idx];
             let sel = i == app.selected;
             let row = Row::new(cols.iter().map(|&(col, w)| {
-                let mut s = col.display(j);
-                if col.shared(j) {
-                    starred = true;
-                    // Never clip the marker off a narrow GPU column.
-                    if s.len() > w as usize {
-                        s = s.replace("%*", "*");
-                    }
-                    if s.len() > w as usize {
-                        s = "*".into();
-                    }
-                }
+                let (mut s, marked) = col.cell(j, w as usize);
+                starred |= marked;
                 if app.tree && col == Column::Name {
                     let marker = if app.folded.contains(&j.key()) {
                         "▸ "
@@ -173,15 +164,7 @@ fn table(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) -> bool {
                 }
                 let mut cell = Cell::from(clip(&s, w));
                 if !sel {
-                    if let Some(v) = match col {
-                        Column::Cpu => j.cpu,
-                        Column::Sm => j.sm,
-                        Column::Mem => j.mem,
-                        Column::Hbm => j.hbm,
-                        Column::Busy => j.busy,
-                        Column::Copy => j.copy,
-                        _ => None,
-                    } {
+                    if let Some(v) = col.utilization(j) {
                         cell = cell.fg(t.gradient("process", v))
                     } else if s == "—" {
                         cell = cell.fg(t.color("inactive_fg"))

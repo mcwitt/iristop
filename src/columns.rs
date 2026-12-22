@@ -151,12 +151,7 @@ impl Column {
             Retries => Value::Number(job.retries? as f64),
             Nodes => Value::Number(job.nodes? as f64),
             Gpus => Value::Number(job.gpus? as f64),
-            Sm => Value::Number(job.sm?),
-            Cpu => Value::Number(job.cpu?),
-            Mem => Value::Number(job.mem?),
-            Hbm => Value::Number(job.hbm?),
-            Busy => Value::Number(job.busy?),
-            Copy => Value::Number(job.copy?),
+            Sm | Cpu | Mem | Hbm | Busy | Copy => Value::Number(self.utilization(job)?),
             Tasks => Value::Number(job.tasks as f64),
             Running => Value::Number(job.running as f64),
             Cores => Value::Number(job.cores?),
@@ -171,22 +166,40 @@ impl Column {
         }
     }
 
+    pub fn utilization(self, job: &Job) -> Option<f64> {
+        match self {
+            Sm => job.sm,
+            Cpu => job.cpu,
+            Mem => job.mem,
+            Hbm => job.hbm,
+            Busy => job.busy,
+            Copy => job.copy,
+            _ => None,
+        }
+    }
+
     pub fn shared(self, job: &Job) -> bool {
         job.shared_gpus && matches!(self, Sm | Hbm | Busy | Copy) && self.value(job).is_some()
     }
 
     pub fn display(self, job: &Job) -> String {
-        match self.value(job) {
+        self.cell(job, usize::MAX).0
+    }
+
+    pub fn cell(self, job: &Job, width: usize) -> (String, bool) {
+        let label = match self.value(job) {
             None => "—".to_owned(),
             Some(Value::Text(text)) => text.to_owned(),
             Some(Value::Number(n)) => match self {
                 Elapsed => duration(n as u64),
-                _ if self.shared(job) => format!("{n:.0}%*"),
-                Sm | Cpu | Mem | Hbm | Copy | Busy => format!("{n:.0}%"),
+                Sm | Cpu | Mem | Hbm | Copy | Busy => {
+                    return percent(Some(n), self.shared(job), width);
+                }
                 Cores | Ram | Peak => format!("{n:.1}"),
                 _ => n.to_string(),
             },
-        }
+        };
+        (label, false)
     }
 
     // Copy exactly the single-line value shown by Details before clipping.
@@ -231,6 +244,25 @@ impl Column {
         let result = n.parse::<f64>().ok()? * scale;
         result.is_finite().then_some(result)
     }
+}
+
+// Return whether the rendered reading needs the shared-node legend.
+// A narrow column can drop the unit or number, never the marker.
+pub fn percent(value: Option<f64>, shared: bool, width: usize) -> (String, bool) {
+    let Some(n) = value.filter(|n| n.is_finite()) else {
+        return ("—".into(), false);
+    };
+    let mut label = format!("{n:.0}");
+    if shared && label.len() >= width {
+        return ("*".into(), true);
+    }
+    if !shared || label.len() + 1 < width {
+        label.push('%');
+    }
+    if shared {
+        label.push('*');
+    }
+    (label, shared)
 }
 
 pub fn priority(band: &str) -> usize {

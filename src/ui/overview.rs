@@ -13,7 +13,7 @@ fn wait(ms: Option<i64>) -> String {
 }
 
 fn pct(t: &Theme, x: Option<f64>) -> Span<'static> {
-    let label = x.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "—".into());
+    let (label, _) = percent(x, false, 5);
     Span::styled(
         format!("{label:>5}"),
         Style::new().fg(x

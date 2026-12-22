@@ -118,7 +118,7 @@ fn percent_line<T: Copy>(
             .map(|&v| spark(t, scale, read(v))),
     );
     let value = read(trace.value);
-    let (percent, starred) = percentage(value, shared);
+    let (percent, starred) = percent(value, shared, digits);
     let color = value
         .map(|v| t.gradient(scale, v))
         .unwrap_or(t.color("inactive_fg"));
@@ -127,15 +127,6 @@ fn percent_line<T: Copy>(
         Style::new().fg(color).bold(),
     ));
     (Line::from(parts), starred)
-}
-
-// Only values actually rendered in this frame contribute to the footer.
-fn percentage(value: Option<f64>, shared: bool) -> (String, bool) {
-    match value {
-        Some(v) if shared => (format!("{v:.0}%*"), true),
-        Some(v) => (format!("{v:.0}%"), false),
-        None => ("—".into(), false),
-    }
 }
 
 fn draw_grid(f: &mut Frame, area: Rect, app: &App, t: &Theme, metric: usize, grid: Grid) -> bool {
@@ -329,10 +320,9 @@ fn heatmap(
         {
             cells.push(spark(t, scale, reading(frame)).bg(t.color("meter_bg")));
         }
-        let (current, marked) = percentage(
-            app.history.back().and_then(reading),
-            metric != 0 && row.shared_gpus,
-        );
+        let value = app.history.back().and_then(reading);
+        let shared = metric != 0 && row.shared_gpus;
+        let (current, marked) = percent(value, shared, 5);
         starred |= marked;
         cells.push(Span::styled(format!(" {current:>5}"), style.bold()));
         f.render_widget(
