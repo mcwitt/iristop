@@ -116,7 +116,6 @@ pub type Views = BTreeMap<Option<String>, Overview>;
 
 #[derive(Clone, Default)]
 pub struct Overview {
-    pub activity: String,
     pub capacity: Vec<Capacity>,
     pub capacity_incomplete: bool,
     pub pending: Option<Arc<Queue>>,

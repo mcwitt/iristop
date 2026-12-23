@@ -204,9 +204,15 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
     let resources = [Panel::Memory, Panel::Network].map(|p| grouped && app.shows(p));
     let extra = resources.iter().filter(|&&v| v).count() as u16;
     let count = graphs.iter().filter(|&&v| v).count() as u16 + extra;
+    let focus_hint =
+        app.focus && count == 0 && !app.shows(Panel::Memory) && !app.shows(Panel::Network);
+    let filter_height = u16::from(
+        matches!(app.mode, Mode::Filter { .. }) || !app.filter.text().is_empty() || focus_hint,
+    );
+    // Reserve the header, key hints and one job row with its borders and headings.
     let room = area
         .height
-        .saturating_sub(if app.shows(Panel::Jobs) { 7 } else { 3 });
+        .saturating_sub(2 + filter_height + 4 * u16::from(app.shows(Panel::Jobs)));
     let links = app.focus
         && app.shows(Panel::Network)
         && app.current().is_some_and(|j| !j.gpu_traces.is_empty())
@@ -300,7 +306,7 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
         ),
         Constraint::Length(summary),
         Constraint::Min(0),
-        Constraint::Length(1),
+        Constraint::Length(filter_height),
         Constraint::Length(1),
     ])
     .areas(area);
@@ -322,13 +328,6 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
                 Style::new().fg(t.color("title")).bold(),
             ),
             Span::raw(format!("  ·  {}", app.status)),
-            Span::raw(
-                if app.overview().activity.is_empty() || app.status != "LIVE" {
-                    String::new()
-                } else {
-                    format!("  ·  {}", app.overview().activity)
-                },
-            ),
         ]),
         top,
     );
@@ -368,25 +367,15 @@ pub fn draw(f: &mut Frame, app: &mut App, t: &Theme) {
             field,
         );
         f.set_cursor_position((field.x + x as u16, field.y));
-    } else {
-        let hint =
-            if app.focus && count == 0 && !app.shows(Panel::Memory) && !app.shows(Panel::Network) {
-                "Focus · 1–3, 5 or 6 for job metrics  "
-            } else {
-                ""
-            };
-        let info = format!(
-            " {hint}{}  {}",
-            if app.filter.text().is_empty() {
-                "".into()
-            } else {
-                format!("[{}]", app.filter.text())
-            },
-            app.current()
-                .map(|j| format!("{}  ·  {}  ·  {}", j.id, j.cluster, j.state))
-                .unwrap_or_default()
-        );
-        f.render_widget(Line::from(info).fg(t.color("hi_fg")), filter);
+    } else if filter_height > 0 {
+        let mut line = Line::default();
+        if !app.filter.text().is_empty() {
+            line.push_span(format!(" [{}]", app.filter.text()));
+        }
+        if focus_hint {
+            line.push_span(" Focus · 1–3, 5 or 6 for job metrics ");
+        }
+        f.render_widget(line.fg(t.color("hi_fg")), filter);
     }
     let help = if starred {
         let legend = "  * = shared ";

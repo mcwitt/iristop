@@ -737,6 +737,52 @@ mod tests {
         assert!(parse_width("user=3").is_err());
         assert!(parse_width("unknown=12").is_err());
     }
+
+    #[test]
+    fn compact_header_and_conditional_filter_row() {
+        let mut app = app();
+        app.panels = [panel::Panel::Jobs].into();
+        app.status = "LIVE".into();
+        let render = |app: &mut App| snapshot(app, &Theme::default(), 100, 9).unwrap();
+        let view = render(&mut app);
+        let header = view.lines().next().unwrap();
+        assert!(header.contains("− 15s +") && header.ends_with("All clusters  ·  LIVE"));
+        assert!(view.lines().last().unwrap().contains("/ filter"));
+        assert!(view.lines().rev().nth(1).unwrap().starts_with('╰'));
+        assert_eq!(app.job_rows, 4);
+
+        press(&mut app, Char('/'));
+        assert!(render(&mut app).contains("Enter apply"));
+        assert_eq!(app.job_rows, 3);
+        for c in "user:kai".chars() {
+            press(&mut app, Char(c));
+        }
+        press(&mut app, Enter);
+        let view = render(&mut app);
+        assert_eq!(view.lines().rev().nth(1), Some(" [user:kai]"));
+        press(&mut app, Char('F'));
+        let narrow = snapshot(&mut app, &Theme::default(), 30, 9).unwrap();
+        assert!(
+            narrow
+                .lines()
+                .rev()
+                .nth(1)
+                .unwrap()
+                .starts_with(" [user:kai]")
+        );
+        press(&mut app, Char('F'));
+        press(&mut app, Delete);
+        app.status = "STALE · offline".into();
+        assert!(
+            render(&mut app)
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with("STALE · offline")
+        );
+        assert_eq!(app.job_rows, 4);
+    }
+
     #[test]
     fn shared_legend_follows_visible_job_cells() {
         let mut app = app();
@@ -745,7 +791,7 @@ mod tests {
         let idx = app.rows[1].0;
         app.jobs[idx].shared_gpus = true;
         app.jobs[idx].sm = Some(100.);
-        let render = |app: &mut App, width| snapshot(app, &Theme::default(), width, 7).unwrap();
+        let render = |app: &mut App, width| snapshot(app, &Theme::default(), width, 6).unwrap();
         // Only the selected row fits. An offscreen star needs no legend.
         assert!(!render(&mut app, 80).contains("* = shared"));
         press(&mut app, Down);
@@ -758,11 +804,10 @@ mod tests {
             assert!(view.contains("100%*"));
             assert_eq!(view.matches('*').count(), 2);
         }
-        assert!(
-            !snapshot(&mut app, &Theme::default(), 80, 6)
-                .unwrap()
-                .contains("* = shared")
-        );
+        // The open filter takes the only space for a job row.
+        press(&mut app, Char('/'));
+        assert!(!render(&mut app, 80).contains("* = shared"));
+        app.input(KeyEvent::new(Char('g'), KeyModifiers::CONTROL));
         app.widths.insert(Column::Sm, 4);
         assert!(render(&mut app, 80).contains("100*"));
         app.columns.retain(|c| *c != Column::Sm);

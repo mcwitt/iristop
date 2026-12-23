@@ -1,6 +1,6 @@
 # iristop
 
-A read-only terminal monitor for Iris clusters. Each row is an Iris job. The header shows GPU activity across reporting devices, including idle ones. Three heatmaps follow CPU usage, SM activity and HBM occupancy by cluster. Press **F** to inspect a job’s tasks and individual GPUs. Memory and Network follow the same cluster grouping and switch to the selected job’s hosts in focus. Capacity and Queue show which clusters have room and how long jobs are waiting. Rust, Ratatui and Crossterm provide incremental terminal drawing, keyboard input and a test backend for offline snapshots.
+A read-only terminal monitor for Iris clusters. Each row is an Iris job. Three heatmaps follow CPU usage, SM activity and HBM occupancy by cluster. Press **F** to inspect a job’s tasks and individual GPUs. Memory and Network follow the same cluster grouping and switch to the selected job’s hosts in focus. Capacity and Queue show which clusters have room and how long jobs are waiting. Rust, Ratatui and Crossterm provide incremental terminal drawing, keyboard input and a test backend for offline snapshots.
 
 ## Run
 
@@ -172,7 +172,7 @@ The live client sends four read-only SELECT queries through the Iris dashboard�
 
 Optional keys are `id parent state backend category tasks running cores ram peak submitted copy busy`. Cores and RAM (GiB) are requests per task. Peak sums the individual reported memory peaks in GiB, which may occur at different times. Submitted is Unix milliseconds. Category comes from job tracking tags. **Busy** measures the percentage of time that a GPU runs kernels (`gpu_utilization_percent`, as in nvidia-smi). A kernel using just a few SMs can keep the GPU busy. The Iris node agent publishes SM activity separately. If profiling is unavailable, SM stays blank. **Copy** is the separate DCGM memory activity percentage, `gpu_memory_copy_utilization_percent`. Neither memory metric measures throughput in bytes per second.
 
-The header weights each reporting GPU equally. Its GPU coverage can differ from the allocation count because idle devices contribute readings and some nodes lack telemetry. Job readings require fresh task and device samples. A missing reading, stale placement or more GPU claims than observed devices gives `—`. A gap in a chart is `·`.
+The Capacity panel weights each reporting GPU equally for SM activity, including idle devices. Some nodes lack telemetry. Job readings require fresh task and device samples. A missing reading, stale placement or more GPU claims than observed devices gives `—`. A gap in a chart is `·`.
 
 **`* = shared`** appears at the right of the footer only when a visible reading is starred. The marker applies to SM, HBM, Busy and Copy in Jobs and to the SM and HBM graphs in job views. If a job requests only some GPUs on any of its nodes, these readings cover **all GPUs on all of its nodes**, including idle devices and other jobs. For example, a job using four GPUs on an eight-GPU node can show `4` under GPUs and `64%*` under SM. The 64% is the average across all eight. Iris reports GPU UUIDs without the task assignments needed to isolate the job’s four devices. CPU and Mem still measure the job’s own tasks.
 

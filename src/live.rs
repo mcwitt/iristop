@@ -232,7 +232,7 @@ impl Monitor {
         {
             self.summaries = Some(Summaries::fetch(client, hub, &auth));
         }
-        let (at, placements) = self.cached.as_ref().unwrap();
+        let (_, placements) = self.cached.as_ref().unwrap();
         let usage = query::<Sample>(client, hub, &auth, TASKS).context("task samples")?;
         let devices = query::<Telemetry>(client, hub, &auth, NODES).context("node samples")?;
         // Compare Finelog timestamps on the hub's clock. Local time only
@@ -264,25 +264,8 @@ impl Monitor {
         for name in resources.clusters.keys() {
             views.entry(Some(name.clone())).or_default();
         }
-        let mut allocated = std::collections::HashMap::new();
-        for job in &jobs {
-            *allocated.entry(job.cluster.as_str()).or_insert(0u64) += job.gpus.unwrap_or_default();
-        }
-        let fleet = allocated.values().sum();
-        for (scope, view) in &mut views {
+        for view in views.values_mut() {
             view.fetched = Some(summaries.at);
-            let devices = scope.as_deref().map_or(fleet, |name| {
-                allocated.get(name).copied().unwrap_or_default()
-            });
-            let coverage = view.fleet_capacity();
-            let busy = coverage
-                .sm
-                .map(|pct| format!("SM {pct:.0}% across {} reporting GPUs", coverage.sm_devices))
-                .unwrap_or_else(|| "SM unavailable".into());
-            view.activity = format!(
-                "{busy}  ·  {devices} allocated  ·  inventory age at poll {}s",
-                at.elapsed().as_secs()
-            );
         }
         Ok(Update {
             resources,
